@@ -1,10 +1,9 @@
-"""outfall — a local-first AI agent with a frontier boundary and a privacy gate.
+"""outfall — the owned-model control plane for companies.
 
-The worker runs on your machine and answers what it can. When a task genuinely
-needs a stronger model, it escalates — and what crosses the boundary is
-*generalised* first, by the worker and by the deterministic floor in
-`privacy/generalise.py`, so an external model gets a description of the problem
-rather than a description of your setup.
+A company-owned worker runs on hardware the company controls and answers first.
+The worker is the author and handler of everything that leaves: a deterministic
+privacy gate and a prepared crossing ledger bound every frontier call, and the
+frontier is a borrowed specialist, not the home of the company's intelligence.
 """
 
 from importlib.metadata import PackageNotFoundError

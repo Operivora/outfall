@@ -45,7 +45,7 @@ class Outfall < Formula
 
   test do
     # The console script must run, not merely exist.
-    assert_match "local-first AI routing core", shell_output("#{bin}/outfall help")
+    assert_match "owned-model control plane", shell_output("#{bin}/outfall help")
 
     # And the dashboard assets must have survived packaging: without them the
     # gateway serves a "Dashboard assets not found" page instead of the SPA.

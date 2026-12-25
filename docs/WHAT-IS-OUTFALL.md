@@ -1,348 +1,266 @@
 # Outfall
 
-## Own your intelligence.
+## Own your intelligence and data. Use the frontier on your terms.
 
-Every person and every company is about to have an AI agent. The real question
-is who owns it.
+**Outfall lets a company own the model trained on its own operations.**
 
-Today, using AI means renting intelligence. You send your work — your documents,
-your code, your customer data, your questions — to a model that lives in someone
-else's cloud. The answer comes back. The understanding stays there.
+Every company using AI is renting the same brain with a different prompt. Its
+processes, terminology, corrections and judgment never enter the weights, and
+the compounding — every prompt, correction and workflow — stays with the model
+provider. The company gets answers. The provider keeps the relationship, the
+memory and the improving model.
 
-Outfall is built on a different idea: **the agent should live with you.** Your
-data should stay yours. Your model should learn from your work and grow with you.
-And when a task genuinely needs more power, you should be able to borrow the best
-frontier model in the world without handing it the keys to your business.
+Outfall is the other way. A worker model runs on the company's hardware or a
+host it controls. It answers and works locally first, learns from the company's
+reviewed work through training shifts the company schedules, and is the author
+and handler of everything that leaves. When a task genuinely needs frontier
+capability, the worker borrows a frontier specialist — on the company's terms,
+through a deterministic gate and a prepared crossing ledger written before the
+call. The model that holds the company's context is never the model that
+receives it.
 
-> **Outfall is a local-first AI agent layer. A small AI model that runs with you —
-> the worker — handles your requests first. It answers what it can, takes a
-> teacher's procedure when you ask for one, and writes a brief when the work
-> needs a frontier model. You decide what may leave. Everything that does leave
-> is recorded. The direction is that the worker learns your work — locally, as an
-> asset you own — and needs the frontier less.**
+This page is the product in plain language, aligned to the founder-locked
+position (2026-12-20, revised 2026-12-21). The canonical positioning, product
+and roadmap files are kept local as founder-owned workspace docs; the stages and
+claims below follow them. `docs/STATUS.md` is the dated engineering snapshot;
+the code and tests win on fact.
 
-### The words in this page
+---
 
-| word | what it means here |
+## The problem
+
+1. **Everyone rents the same brain with a different prompt.** A prompt is a
+   note taped to someone else's model. At some level answers differ; the model
+   itself reflects nothing about the company.
+2. **Company expertise never enters the weights.** Industries are full of deep,
+   specific knowledge — processes, terminology, customers, corrections,
+   decisions. The general model was trained for mankind, not for this company.
+   Training that knowledge into a model is hard, and current tools assume a
+   research team, not an IT department.
+3. **The compounding stays with the provider.** Every prompt, correction and
+   workflow sent to a frontier model improves the provider's model. The company
+   gets answers; the provider keeps the relationship, the memory, the pattern
+   and the improving weights.
+4. **The company still needs the frontier for heavy work.** Sending everything
+   to the frontier is the expensive, exposed path. Doing everything locally is
+   the limited path. Companies need both: their own model for volume and
+   knowledge, frontier models for the heavy lifting.
+
+---
+
+## Who this is for
+
+**Primary buyer:** enterprises, industries and companies that want to run their
+own model on their own operations and still use frontier capability for hard
+work. The buyer is the company; power users already using agent harnesses are
+the adoption wedge inside it.
+
+| Role | Why they care |
 |---|---|
-| **Agent** | An AI system that can do work on your behalf: answer, use tools, remember context, and complete a task. |
-| **Worker** | The small AI model that runs with you and gets the first attempt. |
-| **Frontier model** | The most capable remote AI models available — powerful, expensive, and operated by someone else. |
-| **Brief** | The worker's description of a problem, written for a model that cannot see your machine. |
-| **Private** | A request that is handled locally or not at all. |
+| **CTO / CIO / Head of AI** | The company's AI runs on the same public brain as its competitors. They want a model trained on company operations and an asset on their side of the balance sheet. |
+| **Security / platform owner** | Original data stays on company systems; everything that leaves is authored by the worker, gated, permitted and recorded. |
+| **Domain operations leaders** | The model learns the company's terminology, procedures, corrections and judgment — not just the world's. |
+| **Engineering / AI team** | One base URL that works with the harnesses they already use; a real training pipeline; no lock-in. |
+
+Not yet served: teams requiring multi-user keys, SSO, approval committees or a
+hosted multi-tenant service.
 
 ---
 
-## Why this matters now
+## How it works
 
-Three things are becoming true at the same time.
+```
+company work / users / existing harnesses
+        │  one base URL (OpenAI Chat, OpenAI Responses, Anthropic Messages)
+        ▼
+Outfall control plane
+        │
+        ├─► worker model (company hardware or controlled host)
+        │       ├─ answers and works locally          ← common case; nothing leaves
+        │       ├─ learns from reviewed company work
+        │       │     └─ training shift (company-chosen cadence) → owned model improves
+        │       ├─ needs a better procedure        → guide: borrow a procedure, apply locally
+        │       └─ needs frontier-level work        → worker authors the brief
+        │                                              → deterministic gate
+        │                                              → permission + prepared crossing ledger
+        │                                              → frontier specialist (brief only)
+        │                                              → result applied on company systems
+        └─► everything else stays local: private work, local-only turns, harness conversations
+```
 
-**Local models are good enough for most work.** The everyday questions, the
-first drafts, the summaries, the routine analysis, the small decisions — a model
-that runs on your own machine can now handle a large share of them. It does not
-need to be the smartest model in the world to be useful. It needs to be yours.
-
-**Frontier models are extraordinary, expensive, and see too much.** They are the
-best reasoning available, and they should be used for the work that truly needs
-them. But sending every request to one is like hiring a specialist to answer
-every email. It costs too much, and it teaches the specialist more about your
-business than it teaches you.
-
-**Agents are becoming the interface to work.** Soon, most software will be
-driven by an agent that knows your context, remembers your preferences, and acts
-on your behalf. If that agent lives in someone else's cloud, then someone else
-owns the relationship with your work. They accumulate the memory. They see the
-patterns. They keep the intelligence.
-
-Outfall is a bet that the future should go the other way: **millions of owned
-agents, borrowing frontier capability when it helps, instead of a few clouds
-owning everyone's working memory.**
+- **Worker first.** The worker is the default, not the fallback. The harness
+  driving the worker owns the agent loop and tool execution; Outfall relays
+  tool calls and executes none — the harness conversation never crosses.
+- **Outbound custody.** Everything that leaves is written and handled by the
+  worker. Private or `model: "local"` turns never cross. A deterministic gate
+  generalises machine context → redacts credentials → rescans → blocks critical
+  findings; a prepared crossing ledger records the exact payload before the
+  provider call, and an unwritable ledger blocks the call. Custody is a
+  communication role; the company remains the principal and legally
+  responsible.
+- **The frontier is a supplier and a specialist, not the landlord.** The company
+  buys frontier capability for hard tasks, or borrows a procedure (Guide). The
+  original data stays home; what leaves is a derived, permitted artifact.
+- **Memory and learning.** The local Knowledge Box (facts/profile, procedures,
+  episodes, document packs) is human-inspectable, reviewed before promotion,
+  with provenance, rollback and forget. The learning ladder: retrieval → quick
+  learning from promoted lessons → routing priors from outcomes → adapter
+  training (`outfall train`) from practice scenes → evaluate on the company's
+  own held-out moments → promote only if it wins and does not regress →
+  one-step rollback. Training shifts are the next proof, not a shipped claim.
+- **Ownership is concrete.** The company can export and take the model
+  weights/adapters, memory and knowledge, rules, receipts, config and evaluation
+  data. The harness and the frontier remain swappable; the context stays with
+  the company.
 
 ---
 
-## What Outfall is
+## What the company ends up owning
 
-Outfall sits between you and the AI models you use. It is not another chatbot. It
-is the layer that decides who handles each request, what that request is allowed
-to contain, and what record is kept.
+1. **A proprietary model asset** — the model learns the company's operations,
+   terminology, decisions and judgment.
+2. **Hybrid capability without surrender** — bulk and sensitive work stay
+   local; the hardest tasks borrow frontier models under company permissions
+   and records.
+3. **Original data stays home** — frontier labs receive only the
+   company-permitted, derived artifact, never the original.
+4. **A compounding asset** — every training shift, reviewed lesson and
+   corrected answer makes the owned model more useful to the company.
+5. **A controlled outbound boundary** — everything that leaves is written and
+   handled by the worker, gated, permitted and recorded; security gets
+   evidence, not assurances.
+6. **No lock-in** — the model is swappable, the harness stays the company's, the
+   frontier is interchangeable, and the context can be exported and moved.
+7. **A research contribution** — a reproducible, measurable architecture for
+   owned personalized models (planned paper).
 
-A small model — the **worker** — runs with you and gets the first attempt. If it
-can answer, it answers. Nothing leaves your machine.
+---
 
-When you ask for a procedure, the worker asks a frontier model for guidance,
-receives one, and keeps it as a local note so the same request is answered on
-your machine next time. The frontier provided instruction, not labour. Your
-actual task stayed with you.
+## The stages
 
-If the work genuinely needs frontier capability, the worker writes a **brief**: a
-clear description of the problem, written for a model that cannot see your
-machine. That brief — not your files, not your conversation, not your
-repository — is what leaves the machine. The frontier model returns the work; you
-and your own tools apply it. The frontier never gets a way to act on your machine.
+The founder-locked order (2026-12-21): prove the hybrid model architecture,
+then the Knowledge Box, then the learning mode for models, then fine tuning.
+The earlier proposed 0.5.0 scope is superseded by this order; training is not
+the first step.
 
-And if you mark something **private**, it does not leave the machine at all. Not
-for a hard question, not for a tool call, not even if the worker fails.
-
-This is the whole shape of the product:
-
-| what you need | who does the work | what leaves |
+| Stage | What it is | State |
 |---|---|---|
-| an ordinary answer | the worker, locally | nothing |
-| help with *how*, when you ask for it | a frontier teacher gives a procedure; the worker answers with it | the goal, not the task |
-| hard reasoning or a difficult piece of work | the worker writes the brief; a frontier specialist executes it | the brief, and only the brief |
-| private work | the worker, locally | nothing |
-| work with tools | the worker picks the tool; your own software runs it | nothing from the conversation — at most a worker-written plan brief, if you allow it |
+| **0. Foundation** | Worker-first control plane, outbound gate, prepared crossing ledger, three wire surfaces, dashboard, training tooling prototype. | Shipped; locked published artifact 0.3.1. |
+| **1. Hybrid proof** | Company worker plus frontier specialist; worker-authored brief, outbound rule and record; prove the architecture on a real company workflow. | **Current.** |
+| **2. Knowledge Box** | Company local memory in daily use: facts, procedures, episodes, packs; review, promote, rollback, forget; bounded retrieval. | Built on the 0.4.0 development branch; not in 0.3.1; company proof next. |
+| **3. Learning mode** | Reviewed company work becomes durable local learning: lessons, procedures and practice scenes with provenance, evaluation and rollback. No weight change. | Next; not built. |
+| **4. Fine tuning** | Rebuild the training pipeline first in this phase, then the owned worker adapter on owned hardware with evaluation, promotion and rollback. | Later; not built. |
+| **5. Frontier Guard** | The controlled outbound environment: the frontier only ever sees a constructed, permitted artifact. | Later; not built. |
+| **6. Model-to-model collaboration** | Worker and frontier specialists as roles under the worker's authorship and company permissions. | Direction; not built. |
+| **7. Enterprise controls** | Multi-user keys, SSO, approvals, team budgets, hosted option. | Direction; only on founder decision. |
+
+**Phase 1 (Hybrid proof) exits** when the hybrid architecture is proven in one
+real company workflow (H2), the worker hardware target and harness status are
+stated plainly, and private/local turns cross nothing with every crossing
+recorded. No tuned-adapter claim at this stage. **Phase 2 (Knowledge Box)
+exits** when a company's reviewed facts and procedures are captured, promoted,
+used and reversible in its workflow with no leakage. **Phase 3 (Learning mode)
+exits** when one company's learning mode improves its own held-out/own-moment
+results without regression and is reviewed and reversible. **Phase 4 (Fine
+tuning)** begins by rebuilding the training pipeline; a tuned adapter ships only
+after it wins its bar with rollback proven.
 
 ---
 
-## What it does
+## What is shipped today (verified)
 
-**Answers locally first.** The worker is the default, not the fallback. An
-ordinary request never leaves the machine, so it costs nothing and exposes
-nothing; only work that genuinely needs the frontier is paid for.
+Verified at the locked `v0.3.1` artifact (tag `v0.3.1`, commit `58783a0`,
+2026-12-16) — the code and tests are the authority:
 
-**Asks for guidance when you ask it to.** Not every problem needs a stronger
-model to do the work. Sometimes it needs a better idea. You can ask the worker to
-get a procedure from a frontier model; it keeps that procedure locally and
-answers with it. (Today this is a request you make, not something the worker
-decides on its own.)
+- Pure Python library, OpenAI Chat / Responses and Anthropic Messages gateway,
+  CLI and bundled dashboard; **1,131 hermetic tests** at `v0.3.1` (90 source
+  files), ruff and mypy strict clean. Later development work is on branches and
+  the uncommitted working tree, is not a tagged release, and is not claimed
+  here.
+- Worker-first routing; Guide and Delegation; handover guard and optional
+  handback; three harness surfaces with tool relay; private and
+  `model: "local"` never cross.
+- Deterministic gate and prepared crossing ledger before every provider call;
+  privacy corpus **0/23 leaks, 0/25 over-redactions**.
+- Local Knowledge Box (built on the 0.4.0 development branch; **not in the
+  0.3.1 artifact**): facts/profile, procedures, episodes, packs; deterministic
+  capture filter, review/promotion, rollback/forget, bounded retrieval, CLI and
+  API.
+- Training tooling (`outfall train` plan → dataset → train → eval → export),
+  dataset validator and evaluator; Qwen4 dataset **1,050/1,050 rows validated**
+  (840 train / 210 held-out).
+- Measured cloud worker: `Qwen4-35B-A3B-FP8` on one 80 GB GPU host with vLLM,
+  262,144 served context; `six_tool_call%` **87.5** (n=32, bar ≥ 80),
+  `structured_call%` 100, `no_tool_needed%` 100, `tool_absent%` 100,
+  `overall%` 75.0 (n=96); 256k proof 258,793 prompt tokens in 8.95 s.
+- One demo task kept **90.56 %** of a 4,574-character task local (432 crossed)
+  — a single-run character ratio, not a savings claim.
+- Release lock: **0.3.1** is the locked published release and the Paper 1
+  artifact (GitHub release `v0.3.1`, tag `v0.3.1`, commit `58783a0`, 2026-12-16;
+  Apache-2.0; 1,131 tests at that tag; PyPI pending a trusted-publisher fix).
+  Later 0.4.0/0.5.0-line work is on development branches/the working tree, not
+  tagged or published; the earlier proposed 0.5.0 scope is superseded by the
+  stage order above.
 
-**Writes a brief when the work needs more.** A frontier model is at its best
-when it gets a clear, self-contained task. Outfall makes the worker write that
-task — what to produce, what is going wrong, what a good result looks like —
-without the names, paths, and details that describe your machine.
-
-**Keeps private work private.** A private request is handled locally or not at
-all. There is no "send it anyway" path.
-
-**Keeps tool work local.** When you use a coding assistant or another agent tool,
-the tool calls run on your machine. The frontier model never sees your
-repository, your terminal, or your files.
-
-**Works with more than one AI company.** You can use one AI company or several.
-Outfall orders the available options by fit for the task, switches when one is
-down, respects your spending limits, and caps what a task is allowed to cost.
-
-**Shows you the receipt.** Before anything leaves, Outfall records exactly what
-is about to go out, which model will receive it, and why. Afterward, it records
-what came back. You do not have to trust a promise; you can read the record.
-
-**Grows with you.** The worker is designed to be trained on the work you choose
-to keep local: your domain, your language, your conventions, the kind of work you
-repeatedly ask for. The training path exists; a scored, tuned worker is the next
-milestone. The direction is that the more you use it, the less often it needs the
-frontier.
-
----
-
-## The outcomes
-
-### 1. You own your data
-
-Your documents, code, customer records, and questions stay on your machine by
-default. They are not the raw material for someone else's model. When something
-does leave, it is because you chose to let it leave, and there is a record of
-what it was.
-
-### 2. You choose what you share
-
-The rule is explicit. A private task never leaves the machine. A hard task
-leaves as a brief, not as your conversation. A task that needs a document can
-carry a thin slice of that document, under a hard limit, and only after the
-sensitive details have been removed. You are not choosing between "share
-everything" and "get no help."
-
-### 3. You build and own intelligence on your data
-
-The worker is yours. It runs on your machine, or on a machine you control. Its
-knowledge, its notes, and its training belong to you. When it gets better at your
-work, that improvement is an asset you own — not a feature someone else can
-switch off, reprice, or take away.
-
-### 4. Your model grows with you
-
-A generic model knows the world. It does not know your world: your naming
-conventions, your customers, your internal shorthand, the way your team writes,
-the mistakes you keep correcting. Outfall is designed for a worker that learns
-those things over time, locally, and becomes a reflection of how you actually
-work.
-
-### 5. Frontier performance when required
-
-Local-first does not mean local-only. When a task genuinely needs the strongest
-reasoning available, Outfall borrows it. The frontier model gets a complete,
-self-sufficient brief, so it can do its best work. You get the full answer, not a
-watered-down local approximation. The difference is that the frontier is a tool
-you use, not the place your work lives.
-
-### 6. Cost optimization
-
-The economics change when the default is local. Ordinary work has no usage bill.
-You pay for the exceptions — the tasks that genuinely need frontier capability —
-instead of paying for everything. The exact saving depends on how
-much of your work the worker can handle, so Outfall measures that rather than
-promising a number.
-
-### 7. Proof, not promises
-
-Privacy claims are easy to make. Outfall is built to show its work: what was
-removed before a request left, what exactly went out, which company received
-it, what it cost, and what came back. For an individual, that is peace of mind. For a
-company, it is the difference between a policy and a hope.
-
----
-
-## A new architecture for agents
-
-The usual agent architecture puts the model, the memory, and the work in a
-vendor's cloud. The user gets an interface. The vendor gets the context, the
-history, and the learning.
-
-Outfall inverts that:
-
-| the usual agent | the Outfall agent |
-|---|---|
-| lives in a vendor's cloud | lives with you |
-| remembers on the vendor's servers | remembers on your machine |
-| sends the whole context | sends only what you choose |
-| improves the vendor's model | improves your model |
-| depends on one AI company | treats AI companies as interchangeable |
-| asks you to trust its privacy | shows you the receipt |
-
-The worker is the agent. The frontier is capability the agent borrows. The model
-is swappable. The memory is portable. The intelligence is yours.
-
-That is the architectural shift: **own the agent, borrow the frontier.**
-
----
-
-## A day with Outfall
-
-**Morning.** You ask for a summary of a confidential contract. The worker reads
-it and answers on your machine. Nothing leaves. There is no usage bill for the
-summary, and no vendor has a copy of the contract.
-
-**Midday.** You ask for a review of a difficult system design. The worker cannot
-produce the depth you need, so it writes a brief: the problem, the constraints,
-the trade-offs, the kind of answer you want. It does not include the repository
-name, the internal hostnames, or the customer names. A frontier model returns a
-strong review. The worker can read it back to you; you apply it with your own
-tools.
-
-**Afternoon.** You use your coding assistant. It asks the worker to choose a
-tool; the worker does; your coding assistant executes it on your machine. The
-frontier model is not involved. Your repository never leaves.
-
-**Over weeks.** The worker learns your conventions, your preferred frameworks,
-the way you like explanations, the tasks you repeat. It handles more of them
-itself. The frontier is called less often — not because you lowered your
-standards, but because your worker got better.
-
----
-
-## For enterprises and companies
-
-The same architecture points at a larger organization and a stricter policy. That
-is the direction, not a shipped enterprise edition: today Outfall is a
-single-operator install. Multi-user keys, approval before a crossing, and
-per-team budgets are not built. What exists today:
-
-- **Data stays inside systems you control.** The worker can run on a laptop, in a
-  private data center, or in an environment the company controls.
-- **You decide what may leave.** `privacy.defaultPrivate` makes every request
-  private; one request can be marked private instead. Custom patterns and the
-  deny list name the credentials, hosts and machine names that must not be
-  spelled out on the way out.
-- **Every outbound request is auditable.** A record is written before the request
-  leaves, with the exact content that will go out. Security and compliance teams
-  get evidence, not assurances.
-- **Costs are visible and capped.** Spend is tracked per AI company, quotas are
-  set per provider, and a task can carry a cost cap. Ordinary work stays local;
-  frontier spend goes to the work that deserves it.
-- **The worker can learn the organization.** It is designed to be trained on the
-  company's own knowledge — the things that make it different — without shipping
-  that knowledge to a vendor. That path is built; a scored tuned worker is the
-  next milestone.
-- **The model is an asset, not a rental.** The company can swap the worker model,
-  host it itself, or change AI companies without changing the architecture.
-- **No lock-in.** The frontier is interchangeable. The worker is replaceable. The
-  data and the records stay with the company.
-
-For an enterprise, the outcome is not just lower cost or better privacy. It is
-that the intelligence built on the company's own work becomes an asset on the
-company's side of the balance sheet.
+**Not shipped yet:** a scored tuned adapter; a reliable end-to-end training
+pipeline (rebuilt first inside the fine-tuning phase); training shifts as a
+scheduled product cycle; learning mode for models (next phase); Frontier Guard
+as a built mechanism; model-to-model collaboration beyond Guide/Delegation;
+multi-user keys, SSO, approvals, team budgets, hosted multi-tenant service; MCP,
+vision and file inputs. No cost, revenue, adoption or savings claim is
+verified.
 
 ---
 
 ## What Outfall is not
 
-- **Not a chatbot.** It is the layer underneath the tools you already use.
-- **Not a model.** It chooses and runs models, and carries the path to train the
-  worker; it does not try to out-think the biggest AI models. It decides when to
-  use them.
-- **Not a cloud you have to trust.** The default is local. A hosted option can
-  exist, but it is an option, not the architecture.
-- **Not a "send everything and clean it up" tool.** That is the failure mode
-  Outfall exists to replace. The worker writes what leaves, and the private
-  conversation is never what gets sent.
-- **Not a replacement for your tools.** Your editor, your terminal, your coding
-  assistant, and your workflow stay yours. Outfall supplies the worker, the
-  privacy rule, and the record.
-- **Not magic.** The privacy filter removes recognized sensitive details; it does
-  not understand every fact the way a person would. That is why the product also
-  limits what can leave, keeps private work local, and shows you the receipt.
-  The guarantee is the whole system, not one filter.
+- **Not an agent runtime or a chatbot.** The harness owns the loop, sessions
+  and tool execution; Outfall is the owned model and the control plane around
+  it.
+- **Not a RAG/memory layer, graph, router, gateway, firewall or privacy
+  filter.** Those are components or neighbours. The Knowledge Box is one owned
+  layer, not the position.
+- **Not a model factory or hosted SaaS.** The company's model runs on hardware
+  it controls; the frontier is a supplier, not the home of the company's
+  intelligence.
+- **Not a "send everything and clean it up" tool.** The worker writes what
+  leaves; the private conversation is never what gets sent.
+- **Not a promise a filter cannot keep.** A deterministic gate catches
+  patterns, not semantics. The guarantee is the system: worker authorship,
+  private/local rules, permissions, gate and record together.
 
 ---
 
-## The principles
+## Stated limits
 
-1. **Own the model.** The worker runs with you, and you can replace it.
-2. **Share by choice.** Nothing leaves by default. What leaves is chosen,
-   bounded, and recorded.
-3. **Borrow capability, not context.** The frontier gets the task, not your
-   machine.
-4. **Show the receipt.** A privacy claim without a record is a marketing claim.
-5. **Grow with use.** The worker should get better at your work over time.
-6. **Keep the frontier interchangeable.** No AI company should own your architecture.
-
----
-
-## Where it is today
-
-The first generation is real. The local worker, the two ways it gets help, the
-privacy filter, the receipt for everything that leaves, the connectors that let
-existing AI tools use Outfall without being rewritten, the command line, and the
-dashboard all exist and are tested. In one measured hard task, 90.56% of the
-task text stayed on the machine (432 characters crossed); worker-only and private
-runs crossed nothing. The teacher path is available explicitly (`model: guide`,
-`?ask`), through a bounded worker-emitted `ASK` recovery turn, and through
-`teacher.autoAsk` on a failed tool result (off by default); private tasks and
-`model: "local"` turns never use it.
-
-Two limits are worth stating plainly. The privacy filter removes recognised
-sensitive detail, not every fact a person would recognise as sensitive — which is
-why private work, the brief boundary, and the record exist around it. And the
-worker's tool accuracy is measured: the cloud worker
-(`Qwen4-35B-A3B-FP8`, one H100, vLLM) scores **87.5 %** `six_tool_call%`
-(n=32; bar ≥80) while small laptop models remain below the bar we set for
-release. That is the next chapter — specialized training that makes the worker
-better at writing briefs and using tools, and a learning loop that turns the work
-you keep local into a model that needs the frontier less. That is the part that
-makes the promise compound.
+- **The model is not tuned yet.** The foundation is shipped and proven; the
+  hybrid proof is the current stage, learning mode is next, and fine tuning
+  (with a rebuilt pipeline and a scored adapter) comes later. A stock model is
+  not called "personalized".
+- **The worker is not one size.** The 35B class is measured on one 80 GB GPU
+  host; smaller models (0.5B–7B ladder) run on smaller GPUs, workstations and
+  Mac Minis; a controlled host is also a valid worker host. We do not claim a
+  35B model on a laptop, and a Mac Mini or DGX Spark class machine is the
+  target worker hardware, not a claimed score yet.
+- **The worker is not legally responsible.** Custody is communication, not
+  liability: the company is the principal and the responsible party, and the
+  worker is the only author and handler of outbound communication under the
+  company's rule.
+- **Frontier Guard and model-to-model collaboration are directions, not shipped
+  features.** Their contracts and mechanisms come in later stages.
 
 ---
 
-## The future we are building
+## Where the truth lives
 
-The next generation of AI will not be won by the company with the biggest model.
-It will be won by the people and companies who own the intelligence built on
-their own work.
+| Question | Authoritative file |
+|---|---|
+| Why Outfall, for whom, what it is not, how to talk about it | founder-locked product docs (local); this page; `docs/README.md` |
+| Phases, milestones, metrics, gates | founder-locked product roadmap (local); this page ("The stages"); `docs/STATUS.md` |
+| What the product is and how it behaves | founder-locked product definition (local); this page; `docs/WORKER-MODES.md` |
+| What is verified right now and its numbers | `docs/STATUS.md` |
+| Mechanisms | `docs/WORKER-MODES.md`, `docs/ARCHITECTURE-LENS.md`, `docs/RELATED-WORK.md` |
+| Reality | the code and tests |
 
-Outfall is that architecture: **your data, your model, your rules — and frontier
-power when you need it.**
-
----
-
-*For the technical detail behind this story, see the
-[documentation index](README.md).*
+For the technical detail behind this story, see the
+[documentation index](README.md).
