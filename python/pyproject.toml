@@ -1,19 +1,21 @@
 [project]
 name = "outfall"
 version = "0.3.1"
-description = "Local-first AI agent: a local worker answers first, and only a checked brief crosses to the frontier."
+description = "Owned-model control plane for companies: a local worker answers first, authors everything that leaves through a deterministic gate and prepared crossing ledger, and borrows frontier specialists for hard work."
 readme = "README.md"
 requires-python = ">=3.12"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
 keywords = [
     "llm",
-    "router",
-    "local-first",
-    "privacy",
+    "company-owned-model",
+    "hybrid-llm",
+    "local-worker",
+    "privacy-gate",
+    "prepared-crossing-ledger",
     "llama.cpp",
     "openai-compatible",
-    "gateway",
+    "anthropic-compatible",
 ]
 # Beta is what README.md claims, so this claims it too: the two disagreeing is
 # how a package ends up advertising stability it does not have.
