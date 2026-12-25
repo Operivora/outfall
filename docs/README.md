@@ -19,6 +19,14 @@ The three files that stay outside this folder are [`../README.md`](../README.md)
 and [`../python/README.md`](../python/README.md) (the package description named by
 `pyproject.toml`).
 
+## Public position
+
+The full product position (positioning, product definition and roadmap) is a
+founder-owned local document kept outside this public repository. The pages
+below carry its aligned public summary (2026-12-26); this repository is locked
+to the published **0.3.1** artifact; when a page disagrees with the code, the
+code wins.
+
 ## Local team memory
 
 The working team state and product handoffs are local, git-ignored workspace
@@ -27,21 +35,23 @@ the authority on the code.
 
 ## What it is
 
-[`WHAT-IS-OUTFALL.md`](WHAT-IS-OUTFALL.md) is the product in plain language: what
-Outfall is, what it does, the outcomes it is built for, and why it takes the
-architecture it does. It is the page to give someone who does not want the
-technical detail. `STATUS.md` remains the authority on what works today.
+[`WHAT-IS-OUTFALL.md`](WHAT-IS-OUTFALL.md) is the product in plain language:
+Outfall lets a company own the model trained on its own operations, with
+frontier capability borrowed under company permissions. It is the page to give
+someone who does not want the technical detail. `STATUS.md` remains the
+authority on what works today.
 
 ## Read in this order
 
 | # | doc | what it answers |
 |---|---|---|
 | 1 | [`../AGENTS.md`](../AGENTS.md) | where everything lives, and the conventions |
-| 2 | [`STATUS.md`](STATUS.md) | what works today, the numbers that decide, what is next |
-| 3 | [`WORKER-MODES.md`](WORKER-MODES.md) | the product: two modes, and the invariant that the worker authors everything that leaves |
-| 4 | [`ARCHITECTURE-LENS.md`](ARCHITECTURE-LENS.md) | why the architecture is shaped this way; read before changing routing, escalation, prompts or the gate |
-| 5 | [`HARNESS-INTEGRATION.md`](HARNESS-INTEGRATION.md) | the contract a harness codes against: `/v1/capabilities`, honoured fields, proving the gate is on the path |
-| 6 | [`HARNESS-ARCHITECTURE.md`](HARNESS-ARCHITECTURE.md) | one router, three wire surfaces, the layer stack, and transparent tool-turn delegation |
+| 2 | [`WHAT-IS-OUTFALL.md`](WHAT-IS-OUTFALL.md) | the position in plain language and the staged plan |
+| 3 | [`STATUS.md`](STATUS.md) | what works today, the numbers that decide, what is next |
+| 4 | [`WORKER-MODES.md`](WORKER-MODES.md) | the product: two modes, and the invariant that the worker authors everything that leaves |
+| 5 | [`ARCHITECTURE-LENS.md`](ARCHITECTURE-LENS.md) | why the architecture is shaped this way; read before changing routing, escalation, prompts or the gate |
+| 6 | [`HARNESS-INTEGRATION.md`](HARNESS-INTEGRATION.md) | the contract a harness codes against: `/v1/capabilities`, honoured fields, proving the gate is on the path |
+| 7 | [`HARNESS-ARCHITECTURE.md`](HARNESS-ARCHITECTURE.md) | one router, three wire surfaces, the layer stack, and transparent tool-turn delegation |
 
 ## Reference
 
@@ -50,6 +60,7 @@ technical detail. `STATUS.md` remains the authority on what works today.
 | [`WORKER-CONTRACT.md`](WORKER-CONTRACT.md) | the worker's wire format, the dataset contract, and the measurements behind them |
 | [`ASK-SPEC.md`](ASK-SPEC.md) | the ASK/teacher protocol (Mode 1) and the knowledge cache |
 | [`MODEL-RUNNERS.md`](MODEL-RUNNERS.md) | the runner layer: llama.cpp, Codespaces, model acquisition, the nCtx window |
+| [`RELATED-WORK.md`](RELATED-WORK.md) | prior local–cloud collaboration (Minions, RouteLLM, PAPILLON, Presidio, Songe) and how Outfall differs |
 | [`USER-JOURNEY.md`](USER-JOURNEY.md) | the one-command install and first run, as a contract |
 | [`DEMO.md`](DEMO.md) | run the demo locally, and what the real runs proved |
 | [`FAILURES.md`](FAILURES.md) | every trap the Kaggle train/publish path has paid for, and the probe that now guards it |
