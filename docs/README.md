@@ -21,8 +21,7 @@ and [`../python/README.md`](../python/README.md) (the package description named 
 
 ## Team memory
 
-The live team state is [`team/state.md`](team/state.md) in the isolated IWE
-graph. It records the current phase, decisions, gates, and history; it is not
+The live team state is kept in a local, git-ignored workspace graph; it is not
 product documentation. The product docs below remain the authority on the code.
 
 ## What it is
