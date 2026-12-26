@@ -169,7 +169,7 @@ after it wins its bar with rollback proven.
 
 ## What is shipped today (verified)
 
-Verified at the locked `v0.3.1` artifact (tag `v0.3.1`, commit `d40bb39`,
+Verified at the locked `v0.3.1` artifact (tag `v0.3.1`, commit `000a928`,
 2026-12-16) — the code and tests are the authority:
 
 - Pure Python library, OpenAI Chat / Responses and Anthropic Messages gateway,
@@ -196,7 +196,7 @@ Verified at the locked `v0.3.1` artifact (tag `v0.3.1`, commit `d40bb39`,
 - One demo task kept **90.56 %** of a 4,574-character task local (432 crossed)
   — a single-run character ratio, not a savings claim.
 - Release lock: **0.3.1** is the locked published release and the Paper 1
-  artifact (GitHub release `v0.3.1`, tag `v0.3.1`, commit `d40bb39`, 2026-12-16;
+  artifact (GitHub release `v0.3.1`, tag `v0.3.1`, commit `000a928`, 2026-12-16;
   Apache-2.0; 1,131 tests at that tag; PyPI pending a trusted-publisher fix).
   Later 0.4.0/0.5.0-line work is on development branches/the working tree, not
   tagged or published; the earlier proposed 0.5.0 scope is superseded by the
