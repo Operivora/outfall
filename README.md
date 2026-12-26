@@ -20,7 +20,7 @@ around it. It ships as a pure-Python library, a gateway for three wire surfaces,
 a CLI, and a bundled dashboard (no Node toolchain, no build step).
 
 > **Locked release: 0.3.1.** This repository's public release and Paper 1
-> artifact is **v0.3.1** — tag `v0.3.1`, commit `58783a0` (2026-12-16),
+> artifact is **v0.3.1** — tag `v0.3.1`, commit `d794b7c` (2026-12-16),
 > **1,131 hermetic tests**, **90 source files**, Apache-2.0. GitHub release
 > `v0.3.1` carries the verified wheel and sdist; PyPI publish is pending the
 > founder's trusted-publisher fix. Later 0.4.0/0.5.0-line work is on development
@@ -129,7 +129,7 @@ including on tool turns; a remote tools target is a 400.
 
 ## What is shipped in 0.3.1 (verified)
 
-Verified at the locked `v0.3.1` artifact (`58783a0`, 2026-12-16); code and
+Verified at the locked `v0.3.1` artifact (`d794b7c`, 2026-12-16); code and
 [`docs/STATUS.md`](docs/STATUS.md) win on fact:
 
 - **Suite and packaging:** 1,131 hermetic tests passing, `ruff` and
