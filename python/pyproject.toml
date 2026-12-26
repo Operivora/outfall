@@ -56,7 +56,7 @@ dependencies = [
 # installed `outfall train` says so rather than failing on an import.
 train = [
     "torch>=2.2",
-    "transformers>=4.44",
+    "transformers>=5.25.0",
     "peft>=0.11",
     "datasets>=2.20",
 ]
