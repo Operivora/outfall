@@ -13,7 +13,7 @@ installed wheel fails with that instruction on purpose. **Start from a
 source checkout.**
 
 ```bash
-git clone https://github.com/6yte96/outfall && cd outfall/python
+git clone https://github.com/Operivora/outfall && cd outfall/python
 uv sync --all-extras          # torch, transformers, peft, datasets
 uv run outfall train plan     # what this machine can actually train, and why
 ```

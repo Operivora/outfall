@@ -24,9 +24,9 @@ class Outfall < Formula
   include Language::Python::Virtualenv
 
   desc "Local-first AI router: a local worker answers first, escalations are generalised on your machine"
-  homepage "https://github.com/6yte96/outfall"
+  homepage "https://github.com/Operivora/outfall"
   license "Apache-2.0"
-  head "https://github.com/6yte96/outfall.git", branch: "master"
+  head "https://github.com/Operivora/outfall.git", branch: "main"
 
   # url "https://files.pythonhosted.org/packages/.../outfall-0.3.0.tar.gz"
   # sha256 "..."
