@@ -7,11 +7,13 @@ summary. History is in [`history/`](history/README.md) and is not maintained.
 
 ## What it is
 
-A local-first AI agent with a frontier boundary. A small **worker** model answers
-every request first and only work it cannot do is escalated to a frontier model,
-through a deterministic privacy gate that generalises machine context, redacts
-credentials, rescans and blocks. Every crossing is written to a ledger **before**
-the provider is called.
+Outfall lets a company own the model trained on its own operations. A **worker**
+model runs on company hardware or a controlled host and answers and works locally
+first; the worker is the author and handler of everything that leaves. When work
+genuinely needs a frontier specialist, it crosses through a deterministic privacy
+gate that generalises machine context, redacts credentials, rescans and blocks.
+Every crossing is written to a ledger **before** the provider is called. The
+locked public release is **0.3.1**.
 
 **The invariant: the worker authors everything that leaves.** The worker writes
 the brief that crosses; the gate is the floor, not the worker's good behaviour.
@@ -134,10 +136,10 @@ starts mangling prose.
 3. **Repo is public** — default branch `release/0.3.0`, target tag `v0.3.1` with
    release assets; local team and product docs are git-ignored and stay outside
    git. Keep the public default branch on the release line.
-4. **0.4.0 is started:** branch `release/0.4.0` slice A = base URL onboarding +
-   harness conformance (ADR-004; Pi optional); slice B = Knowledge Box/Quick
-   learning (ADR-003); 0.5.0 adapters. Then packaged Pi client, context export,
-   fine-tuned worker, MCP; none are in 0.3.1.
+4. **Later work is on development branches, not released:** branch
+   `release/0.4.0` (untagged/unpublished) carries base URL onboarding + harness
+   conformance (ADR-004; Pi optional) and Knowledge Box/Quick learning (ADR-003);
+   none of it is in the locked 0.3.1 release.
 
 ## Known gaps
 

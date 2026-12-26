@@ -247,14 +247,14 @@ Phase A:
 ```json
 "local": { "provider": "ollama", "modelPath": "qwen2.5:3b",
            "nCtx": 8192, "nGpuLayers": -1 }
-"tools": { "allowList": [], "cwd": "/home/dana/byte-base/outfall" }
+"tools": { "allowList": [], "cwd": "/home/<user>/byte-base/outfall" }
 ```
 
 - `tools.allowList` is **empty** — the worker runs without tools today. Enabling
   `file.read`/`file.list` triggers §4.
 - `providers` is empty — no remote is configured, so any delegation ends with
   "Task was delegated but no remote provider is configured."
-- `cwd` points at a **stale path** (`/home/dana/byte-base/outfall`, pre-move).
+- `cwd` points at a **stale path** (`/home/<user>/byte-base/outfall`, pre-move).
   Fix to the repo root if tools are enabled.
 
 Verified working:
