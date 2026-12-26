@@ -1,0 +1,25 @@
+name: public-guard
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Block internal paths and personal paths in tracked files
+        run: |
+          set -euo pipefail
+          blocked="$(git ls-files | grep -E '^(docs/team|product|docs/products|paper|\.iwe|\.opencode|\.pi|\.agents|agents)/|^(outfall-.*\.zip)$|(^|/)\.env' || true)"
+          if [ -n "$blocked" ]; then
+            echo "Blocked internal paths are tracked in the public repository:"
+            echo "$blocked"
+            exit 1
+          fi
+          if git grep -nE '/home/byte|Area_51' -- . ':!docs/history' ; then
+            echo "Personal machine path found in tracked files."
+            exit 1
+          fi
+          echo "public-guard ok"

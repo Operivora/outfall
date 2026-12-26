@@ -1,0 +1,48 @@
+name: Bug report
+description: Report a reproducible bug in Outfall (not a security issue)
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not report security vulnerabilities here. See SECURITY.md and use GitHub's private vulnerability reporting instead. Never include API keys, tokens, customer data or private company material.
+  - type: input
+    id: version
+    attributes:
+      label: Version / commit
+      placeholder: "e.g. 0.3.1 or commit 3827fed"
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: Observed behaviour vs expected behaviour.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction
+      description: Smallest steps, command or request body that reproduces it. Redact secrets and private data.
+    validations:
+      required: true
+  - type: input
+    id: surface
+    attributes:
+      label: Affected surface
+      placeholder: "gateway /v1/chat/completions, CLI, dashboard, privacy gate, crossing ledger, Knowledge Box, training tooling, docs"
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      placeholder: "OS, Python version, worker engine (vLLM / llama.cpp / Ollama), harness"
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I searched existing issues and the docs before filing.
+          required: true
+        - label: I removed secrets, tokens and private data from this report.
+          required: true

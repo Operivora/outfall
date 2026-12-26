@@ -16,7 +16,7 @@ pi ──▶ gateway :8787 (worker-first) ──▶ local worker (Ollama :11434)
 - An OpenRouter key. The free tier is enough; only `:free` models are used below.
 
 ```bash
-git clone -b architecture https://github.com/6yte96/outfall.git
+git clone https://github.com/Operivora/outfall.git
 cd outfall/python
 uv sync
 uv run pytest -q          # 920 passed

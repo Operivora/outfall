@@ -1,0 +1,41 @@
+name: Feature or change request
+description: Propose a product, mechanism, harness or docs change
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Read docs/WHAT-IS-OUTFALL.md and docs/ARCHITECTURE-LENS.md first. Outfall is the company-owned model and its control plane, not an agent loop, router or privacy filter. Do not propose a change that bypasses the deterministic gate, private/local-only rule or prepared crossing ledger.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / job
+      description: Who needs this, in what situation, and what is the cost of not having it?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed change
+      description: What outcome should exist and which surface (gateway, CLI, dashboard, Knowledge Box, training, docs) it touches.
+    validations:
+      required: true
+  - type: input
+    id: stage
+    attributes:
+      label: Stage / milestone it serves
+      placeholder: "Foundation, Hybrid (M1.x), Frontier Guard (F1-x), collaboration, docs"
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence / verification
+      description: What check or test would prove it works? Any measured numbers with dates and denominators?
+  - type: checkboxes
+    id: boundary
+    attributes:
+      label: Boundary check
+      options:
+        - label: "The proposal keeps the deterministic gate on the path and private / `model: \"local\"` turns at zero crossings."
+          required: true
+        - label: The proposal does not claim unshipped features (tuned adapter, training-shift loop, Frontier Guard, collaboration) or invented metrics.
+          required: true

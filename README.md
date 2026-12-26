@@ -20,7 +20,7 @@ around it. It ships as a pure-Python library, a gateway for three wire surfaces,
 a CLI, and a bundled dashboard (no Node toolchain, no build step).
 
 > **Locked release: 0.3.1.** This repository's public release and Paper 1
-> artifact is **v0.3.1** — tag `v0.3.1`, commit `d3176c8` (2026-12-16),
+> artifact is **v0.3.1** — tag `v0.3.1`, commit `65922c9` (2026-12-16),
 > **1,131 hermetic tests**, **90 source files**, Apache-2.0. GitHub release
 > `v0.3.1` carries the verified wheel and sdist; PyPI publish is pending the
 > founder's trusted-publisher fix. Later 0.4.0/0.5.0-line work is on development
@@ -129,7 +129,7 @@ including on tool turns; a remote tools target is a 400.
 
 ## What is shipped in 0.3.1 (verified)
 
-Verified at the locked `v0.3.1` artifact (`d3176c8`, 2026-12-16); code and
+Verified at the locked `v0.3.1` artifact (`65922c9`, 2026-12-16); code and
 [`docs/STATUS.md`](docs/STATUS.md) win on fact:
 
 - **Suite and packaging:** 1,131 hermetic tests passing, `ruff` and
@@ -181,13 +181,13 @@ Verified at the locked `v0.3.1` artifact (`d3176c8`, 2026-12-16); code and
 to PyPI, install the release wheel directly:
 
 ```bash
-pip install https://github.com/6yte96/outfall/releases/download/v0.3.1/outfall-0.3.1-py3-none-any.whl
+pip install https://github.com/Operivora/outfall/releases/download/v0.3.1/outfall-0.3.1-py3-none-any.whl
 ```
 
 From a checkout of the tag:
 
 ```bash
-git clone https://github.com/6yte96/outfall.git
+git clone https://github.com/Operivora/outfall.git
 cd outfall
 git checkout v0.3.1
 cd python

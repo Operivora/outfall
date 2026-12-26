@@ -125,7 +125,7 @@ starts mangling prose.
 
 ## Next, in order
 
-1. **Founder: restore the PyPI trusted publisher** for owner `6yte96`, repo
+1. **Founder: restore the PyPI trusted publisher** for owner `Operivora`, repo
    `outfall`, workflow `release.yml`, environment `pypi` (or supply a token)
    and re-run `gh run rerun 49868810277 --failed`; verify PyPI shows `0.3.1`
    Apache-2.0 and clean `pip install outfall==0.3.1` + `outfall --help`.
