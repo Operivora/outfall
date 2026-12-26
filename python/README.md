@@ -38,12 +38,12 @@ with original data staying home.
 ## Install
 
 `0.3.1` is the locked published release and the Paper 1 artifact (GitHub
-release `v0.3.1`, tag `v0.3.1`, commit `d3176c8`; Apache-2.0). Until it is
+release `v0.3.1`, tag `v0.3.1`, commit `65922c9`; Apache-2.0). Until it is
 published to PyPI (trusted-publisher fix pending), install the release wheel
 directly:
 
 ```bash
-pip install https://github.com/6yte96/outfall/releases/download/v0.3.1/outfall-0.3.1-py3-none-any.whl
+pip install https://github.com/Operivora/outfall/releases/download/v0.3.1/outfall-0.3.1-py3-none-any.whl
 ```
 
 From a checkout of the current tree:
@@ -122,7 +122,7 @@ procedure, and the worker applies it locally.
 ## Status
 
 **Release lock:** `0.3.1` is the locked published release and Paper 1 artifact
-(GitHub release `v0.3.1`, tag `v0.3.1`, commit `d3176c8`, 2026-12-16;
+(GitHub release `v0.3.1`, tag `v0.3.1`, commit `65922c9`, 2026-12-16;
 **1,131 hermetic tests**, **90 source files**, Apache-2.0, pure Python,
 `requires-python >= 3.12`, ruff + mypy strict clean). Later 0.4.0/0.5.0-line
 work is on development branches and the uncommitted working tree; it is not a

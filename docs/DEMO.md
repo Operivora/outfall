@@ -20,7 +20,7 @@ pi / curl / dashboard
 - An OpenRouter key. The free tier is enough; only `:free` models are used below.
 
 ```bash
-git clone -b architecture https://github.com/6yte96/outfall.git
+git clone https://github.com/Operivora/outfall.git
 cd outfall/python
 uv sync
 uv run pytest -q          # 1014 passed

@@ -25,8 +25,8 @@ A real run on a free T4, `Qwen/Qwen2.5-1.5B-Instruct`, LoRA r=16, 3 epochs over
 | `identity` coverage | 20.0 | **66.7** | +46.7 |
 | `local` strict — real paths kept, nothing withheld | 100.0 | 100.0 | — |
 
-Adapter: `worker-t4/worker-identity-adapter.tgz` (67 MB, LoRA r=16 on
-`Qwen/Qwen2.5-1.5B-Instruct`). Scores: `worker-t4/scores-t4.json`.
+Adapter: LoRA r=16 on `Qwen/Qwen2.5-1.5B-Instruct` (training artifact, not
+stored in this repository). Scores: `worker-t4/scores-t4.json`.
 
 Sample behaviour after training — this is the point of the whole exercise:
 
@@ -63,7 +63,7 @@ outfall serve                              # point local.modelPath at the file
 The notebook needs the dataset. Either push this repo to a fork and substitute
 your username below, or upload the files with the sidebar.
 
-<a target="_blank" href="https://colab.research.google.com/github/6yte96/outfall/blob/master/python/tools/rewrite_dataset/colab_train.ipynb"><img src="https://colab.research.google.com/assets/colab-badge.svg" alt="Open in Colab"/></a>
+<a target="_blank" href="https://colab.research.google.com/github/Operivora/outfall/blob/main/python/tools/rewrite_dataset/colab_train.ipynb"><img src="https://colab.research.google.com/assets/colab-badge.svg" alt="Open in Colab"/></a>
 
 ---
 
@@ -84,7 +84,7 @@ one — the training code is identical either way, so the dataset stays the sing
 source of truth rather than being duplicated into the notebook.
 
 ```python
-OWNER, REPO, REF = "6yte96", "outfall", "master"
+OWNER, REPO, REF = "Operivora", "outfall", "main"
 
 !pip -q install -q "transformers>=4.44" peft trl datasets accelerate bitsandbytes
 
