@@ -1,0 +1,59 @@
+name: sync-public
+
+# One-way mirror for the founder's workflow:
+#   local commit -> Operivora/outfall-internal (private, main)
+#                -> Operivora/outfall (public, main)
+# Public PR merges flow back into internal main on the next run (push, schedule,
+# or manual dispatch) before anything is mirrored outward.
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "23 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    if: github.repository == 'Operivora/outfall-internal'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Sync internal main and public main
+        env:
+          SYNC_TOKEN: ${{ secrets.SYNC_TOKEN }}
+          PRIVATE_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git config user.name "6yte96"
+          git config user.email "114348374+6yte96@users.noreply.github.com"
+          git remote set-url origin "https://x-access-token:${PRIVATE_TOKEN}@github.com/Operivora/outfall-internal.git"
+          git remote add public "https://x-access-token:${SYNC_TOKEN}@github.com/Operivora/outfall.git"
+          git fetch public main
+
+          if ! git merge-base --is-ancestor public/main HEAD; then
+            if git merge-base --is-ancestor HEAD public/main; then
+              echo "public main is ahead; fast-forwarding internal main to public"
+              git reset --hard public/main
+              git push origin HEAD:main
+            else
+              echo "public and internal main diverged; merging public into internal"
+              git merge --no-edit -m "Merge public main into internal main" public/main
+              git push origin HEAD:main
+            fi
+          fi
+
+          if git ls-files | grep -E '^(docs/team|product|docs/products|paper|\.iwe|\.opencode|\.pi|\.agents|agents)/|^(outfall-.*\.zip)$|(^|/)\.env'; then
+            echo "Refusing to mirror internal paths to public"
+            exit 1
+          fi
+
+          git push public HEAD:main
+          echo "public main is synced to $(git rev-parse --short HEAD)"
