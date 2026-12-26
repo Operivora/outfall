@@ -18,7 +18,7 @@ jobs:
             echo "$blocked"
             exit 1
           fi
-          if git grep -nE '/home/byte|Area_51' -- . ':!docs/history' ; then
+          if git grep -nE '/home/byte|Area_51' -- . ':!docs/history' ':!.github/workflows/public-guard.yml' ; then
             echo "Personal machine path found in tracked files."
             exit 1
           fi
