@@ -113,7 +113,6 @@ Public docs live at <https://outfall.operivora.com>.
 
 If you are working from a source checkout, the same material is in `docs/`:
 
-- `STATUS.md` — what works, what is measured, what is next
 - `ARCHITECTURE-LENS.md` — the ownership thesis and the decisions behind the design
 - `WORKER-MODES.md` — the two modes and the authorship invariant
 - `HARNESS-INTEGRATION.md` — the contract a harness codes against (`/v1/capabilities`)

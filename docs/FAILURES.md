@@ -6,11 +6,9 @@ Kaggle train/publish path**, because the expensive part of a mistake here is not
 mistake — it is the hour of GPU, the day of a stale artifact, or the fine-tune that was
 thrown away at the last step.
 
-Three docs, three jobs: [`STATUS.md`](STATUS.md) is *where the product is*,
-[`history/HANDOFF.md`](history/HANDOFF.md) §7k is *the narrative of how it got there* (dates,
-measurements, which run), and this file is *the rules*. Product-side failures that are
-not about this path are in [`WORKER-MODES.md`](WORKER-MODES.md) §5 (delegation
-authorship, which was wrong once while every test passed) and `history/HANDOFF.md` §8.
+This file is the rules for the Kaggle train/publish path. Product-side failures that
+are not about this path are in [`WORKER-MODES.md`](WORKER-MODES.md) §5 (delegation
+authorship, which was wrong once while every test passed).
 
 ---
 
@@ -232,7 +230,7 @@ is not the requested file.
 The entries above are bugs. These are the habits that produced them, and they are the ones
 that recur.
 
-- **We documented a cause before measuring it.** `STATUS.md` trap 7 asserted why the
+- **We documented a cause before measuring it.** An earlier trap note asserted why the
   backward OOM'd. The instrumented run showed every assumption in that sentence was
   correct and the cause was the one thing the sentence did not say. Two docs had to be
   corrected. *Rule:* "reproduced" is not "explained" — write the measurement, or write

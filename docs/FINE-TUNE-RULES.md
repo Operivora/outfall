@@ -47,7 +47,7 @@ it is a wish. Everything in §2 follows from that.
   the sampler enforces call *shape* (`contracts/tool_grammar.py`): a malformed call, a
   call for an unoffered tool, and an invented argument key are all unsamplable. Rows
   that exist to teach shape are now teaching the sampler's job. Re-measure the two arms
-  first ([`history/ROADMAP.md`](history/ROADMAP.md) §2) and spend the budget on what the grammar cannot
+  first and spend the budget on what the grammar cannot
   constrain — *which* tool, *what* arguments, and the identity and privacy kinds.
 
 ---
@@ -172,8 +172,8 @@ to get wrong is the sentence afterwards.
 - **R30 (convention).** A mechanism is not an improvement. Shipping a grammar, a probe or
   a prompt change buys the right to say "this should help, and here is the argument";
   only the two-arm run buys "this helped by *n*".
-- **R31 (convention).** An unmeasured number stays at its last measured value in
-  [`STATUS.md`](STATUS.md). The worker is 37.5 until something re-measures it.
+- **R31 (convention).** An unmeasured number stays at its last measured value.
+  The worker is 37.5 until something re-measures it.
 - **R32 (convention).** A run that died still reports what it proved. The fourth run's
   `never leaks machine` moving 75.0 → 91.7 is a signal worth recording *and* worth
   labelling as a log line rather than an artifact.

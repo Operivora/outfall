@@ -80,7 +80,7 @@ directory and audit schema. 19 tests in `tests/ask_test.py`.
 ### Known limitation
 
 The worker **no longer emits `ASK` automatically.** Automatic asking needed the
-hand-rolled tool loop that was deliberately deleted (§7b of `history/HANDOFF.md`), so today
+hand-rolled tool loop that was deliberately deleted, so today
 Mode 1 is reachable only when the user asks for it: `?ask …` on the CLI, or
 `target: {mode: "ask"}` from a harness.
 
@@ -163,7 +163,7 @@ Better hardware buys a better brief, not a safer one.
 | Light fine-tune of the worker | both | spec + dataset + Kaggle runs; **no scored adapter yet** |
 
 M12 (agent-to-agent layer, typed message bus, MCP) is where the subagent work
-lands. See `docs/history/PYTHON-MIGRATION.md`.
+lands.
 
 ---
 
@@ -253,7 +253,7 @@ and answers about a document it never saw.
 
 The plan of record was to reinforce the prompt, which is why this stayed open for
 months: a prompt change needs validating against a real model on *meaning*, not
-shape (`history/HANDOFF.md` §7b — a single-token edit once made a model emit `NO` as every
+shape (a single-token edit once made a model emit `NO` as every
 answer), and that needs a GPU.
 
 **`core/brief.py` closes it the way the privacy gate closed its own version of this

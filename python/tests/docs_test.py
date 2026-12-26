@@ -6,7 +6,6 @@ instead of trusted:
 
 - **links** — every relative link in a tracked page resolves;
 - **index** — every page in `docs/` is listed in `docs/README.md`, and every page
-  in `docs/history/` is listed in `docs/history/README.md`;
 - **paths** — every repository path a *current* doc names in backticks exists.
 
 The path check is the useful one: it turns a renamed module or a deleted script
@@ -31,10 +30,14 @@ CURRENT_FILES: tuple[Path, ...] = (
     ROOT / "python" / "README.md",
     *sorted(p for p in DOCS.glob("*.md") if p.name != "README.md"),
 )
-HISTORY_FILES: tuple[Path, ...] = tuple(
-    sorted(p for p in HISTORY.glob("*.md") if p.name != "README.md")
+HISTORY_FILES: tuple[Path, ...] = (
+    tuple(sorted(p for p in HISTORY.glob("*.md") if p.name != "README.md"))
+    if HISTORY.exists()
+    else ()
 )
-ALL_FILES = CURRENT_FILES + HISTORY_FILES + (DOCS / "README.md", HISTORY / "README.md")
+ALL_FILES = CURRENT_FILES + HISTORY_FILES + (DOCS / "README.md",) + (
+    (HISTORY / "README.md",) if (HISTORY / "README.md").exists() else ()
+)
 
 _LINK = re.compile(r"\[[^\]]*\]\(([^)]+)\)")
 _TOKEN = re.compile(r"`([^`\s]+)`")
@@ -71,6 +74,9 @@ def test_every_current_doc_is_indexed() -> None:
 
 
 def test_every_history_doc_is_indexed() -> None:
+    if not (HISTORY / "README.md").exists():
+        assert not HISTORY_FILES
+        return
     index = (HISTORY / "README.md").read_text(encoding="utf-8")
     missing = [p.name for p in HISTORY_FILES if p.name not in index]
     assert not missing, f"docs/history/README.md does not list: {missing}"

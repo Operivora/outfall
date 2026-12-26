@@ -9,7 +9,7 @@ sensitive span and measures two rates:
 
 Both are asserted, so a future pattern change that hides more context fails
 here, and one that starts mangling prose fails here too. The exact numbers are
-reported in `docs/STATUS.md` beside the tool-call table.
+reported in `the repository README` beside the tool-call table.
 
 The corpus is deliberately made of *shapes* the gate can decide without a model:
 paths, hosts, SCP remotes, usernames, `password=` lines and tool schemas. It is

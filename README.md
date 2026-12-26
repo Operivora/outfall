@@ -3,7 +3,7 @@
 > **Beta** — the core loop, gateway, CLI and dashboard are functional and tested. The
 > measured cloud worker (`Qwen4-35B-A3B-FP8` on one H100, vLLM) clears the 80 % six-tool
 > bar at **87.5 %** (n = 32); laptop workers remain model-dependent (see
-> [`docs/STATUS.md`](docs/STATUS.md)). Minor breaking changes are expected before 1.0.
+> the README). Minor breaking changes are expected before 1.0.
 
 Local-first AI agent for enterprises and tinkerers: a small worker model gets **every** request
 first, answers what it can, and only ever sends a frontier LLM something the worker authored — a
@@ -146,7 +146,7 @@ and the dashboard manages the models after that.
 
 Everything lives in [`docs/`](docs/README.md) — that file is the index. The four to start
 with: [`WHAT-IS-OUTFALL.md`](docs/WHAT-IS-OUTFALL.md) (the product in plain language: what
-it is, what it does, and why), [`STATUS.md`](docs/STATUS.md) (where the product is now),
+it is, what it does, and why),
 [`FAILURES.md`](docs/FAILURES.md) (what already went wrong on the training path, and the
 rule that now guards it), and [`WORKER-MODES.md`](docs/WORKER-MODES.md) (the two modes in
 detail).

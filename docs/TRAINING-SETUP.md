@@ -3,8 +3,7 @@
 **Status:** current. This page gets a machine ready to run `outfall train`. It
 does not repeat what the run *is*: the run narrative is [`COLAB.md`](COLAB.md),
 the rules a run must obey are [`FINE-TUNE-RULES.md`](FINE-TUNE-RULES.md), the
-traps that have already cost GPU hours are [`FAILURES.md`](FAILURES.md), and the
-numbers that decide the next step are in [`STATUS.md`](STATUS.md).
+traps that have already cost GPU hours are [`FAILURES.md`](FAILURES.md).
 
 Training is a **maintainer path, not a shipped feature.** The dataset builder
 lives in `python/tools/rewrite_dataset/`, which the wheel does not carry
