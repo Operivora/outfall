@@ -205,5 +205,5 @@ The old React dashboard is gone from the repo (preserved at tag
 GGUF (progress 1→100) → launch (CPU probe → ctx 4096, completion probe passes)
 → worker loaded → chat via /v1/chat/completions`
 
-The older trace through an Ollama daemon and `ollama pull` is kept in
-[`history/HANDOFF.md`](history/HANDOFF.md); that path no longer exists.
+The older trace through an Ollama daemon and `ollama pull` belongs to an earlier
+release; that path no longer exists.

@@ -38,7 +38,7 @@ with original data staying home.
 ## Install
 
 `0.3.1` is the locked published release and the Paper 1 artifact (GitHub
-release `v0.3.1`, tag `v0.3.1`, commit `000a928`; Apache-2.0). Until it is
+release `v0.3.1`, tag `v0.3.1`, commit `79c1347`; Apache-2.0). Until it is
 published to PyPI (trusted-publisher fix pending), install the release wheel
 directly:
 
@@ -122,7 +122,7 @@ procedure, and the worker applies it locally.
 ## Status
 
 **Release lock:** `0.3.1` is the locked published release and Paper 1 artifact
-(GitHub release `v0.3.1`, tag `v0.3.1`, commit `000a928`, 2026-12-16;
+(GitHub release `v0.3.1`, tag `v0.3.1`, commit `79c1347`, 2026-12-16;
 **1,131 hermetic tests**, **90 source files**, Apache-2.0, pure Python,
 `requires-python >= 3.12`, ruff + mypy strict clean). Later 0.4.0/0.5.0-line
 work is on development branches and the uncommitted working tree; it is not a
@@ -136,30 +136,25 @@ Measured cloud worker: `Qwen4-35B-A3B-FP8` on one H100 80 GB with vLLM,
 262,144 served context, `six_tool_call%` 87.5 (n=32, bar ≥ 80).
 
 The worker fine-tune is in construction, not shipped: today's quality is
-whatever worker model you point it at. The founder-locked stage order is:
-**Hybrid proof now; Knowledge Box built; Learning mode next; Fine tuning
-later; Frontier Guard and model-to-model collaboration are directions** —
-summarised in `docs/WHAT-IS-OUTFALL.md` and the local product docs, with
-`docs/STATUS.md` as the dated engineering snapshot.
+whatever worker model you point it at. The stage order is: **Hybrid proof now;
+Knowledge Box built; Learning mode next; Fine tuning later; Frontier Guard and
+model-to-model collaboration are directions** — summarised in
+`docs/WHAT-IS-OUTFALL.md`.
 
 ## Documentation
 
-The founder-owned product position (locked 2026-12-20) governs the product and
-is kept local, outside the public repository. Public summaries live in `docs/`:
+Public product documentation lives in `docs/`:
 
 - `WHAT-IS-OUTFALL.md` — the product in plain language and its stages
-- `STATUS.md` — what works and is measured today, and what is next
 - `README.md` — the documentation index
 
 From a source checkout the same material is in `docs/`, indexed by
 `docs/README.md`:
 
-- `STATUS.md` — what works, what is measured, what is next
 - `WHAT-IS-OUTFALL.md` — the product in plain language
 - `WORKER-MODES.md` — the shipped modes and the authorship invariant
 - `ARCHITECTURE-LENS.md` — ownership thesis and decision rules
 - `HARNESS-INTEGRATION.md` — the contract a harness codes against (`/v1/capabilities`)
-- `KNOWLEDGE-BOX.md` — the local memory store and how it feeds training shifts
 - `DEMO.md` — run the demo, and what the real runs proved
 - `FAILURES.md` — what has already gone wrong on the training path, and the probe that guards it
 

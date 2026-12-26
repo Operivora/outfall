@@ -20,13 +20,12 @@ around it. It ships as a pure-Python library, a gateway for three wire surfaces,
 a CLI, and a bundled dashboard (no Node toolchain, no build step).
 
 > **Locked release: 0.3.1.** This repository's public release and Paper 1
-> artifact is **v0.3.1** — tag `v0.3.1`, commit `000a928` (2026-12-16),
+> artifact is **v0.3.1** — tag `v0.3.1`, commit `79c1347` (2026-12-16),
 > **1,131 hermetic tests**, **90 source files**, Apache-2.0. GitHub release
 > `v0.3.1` carries the verified wheel and sdist; PyPI publish is pending the
 > founder's trusted-publisher fix. Later 0.4.0/0.5.0-line work is on development
 > branches and the uncommitted working tree: it is not a tagged/public release
-> and is not claimed on this page. The stage order below is the founder-locked
-> product plan (2026-12-21).
+> and is not claimed on this page. The stage order below is the product plan.
 
 ## Why
 
@@ -52,7 +51,7 @@ exportable), and a reproducible architecture as a research contribution.
 
 ## Stages
 
-The founder-locked order (2026-12-21): prove the hybrid model architecture, then
+The product stage order: prove the hybrid model architecture, then
 the Knowledge Box, then the learning mode for models, then fine tuning. The
 earlier proposed 0.5.0 scope is superseded by this order; training is not the
 first step.
@@ -129,8 +128,8 @@ including on tool turns; a remote tools target is a 400.
 
 ## What is shipped in 0.3.1 (verified)
 
-Verified at the locked `v0.3.1` artifact (`000a928`, 2026-12-16); code and
-[`docs/STATUS.md`](docs/STATUS.md) win on fact:
+Verified at the locked `v0.3.1` artifact (`79c1347`, 2026-12-16); the code and tests
+win on fact:
 
 - **Suite and packaging:** 1,131 hermetic tests passing, `ruff` and
   `mypy --strict` clean on 90 source files; wheel and sdist install; metadata
@@ -312,7 +311,7 @@ shape (providers, delegation targets/fallbacks, privacy, logging) is in
 Provider keys are masked in responses and never printed by the CLI; keep real
 keys out of git. Provider accounts, fallback chains, style directives, request
 logging and the shadow decision log are described in
-[`docs/STATUS.md`](docs/STATUS.md) and [`docs/MODEL-RUNNERS.md`](docs/MODEL-RUNNERS.md).
+[`docs/MODEL-RUNNERS.md`](docs/MODEL-RUNNERS.md).
 
 ## CLI and dashboard
 
@@ -395,15 +394,11 @@ deliberately not in this tree.
 
 ## Documentation
 
-This README describes the locked `0.3.1` release and the founder-locked product
-plan. Canonical positioning/product/roadmap files are founder-owned local
-workspace docs; the public expressions are
-[`docs/WHAT-IS-OUTFALL.md`](docs/WHAT-IS-OUTFALL.md) and
-[`docs/STATUS.md`](docs/STATUS.md). Everything else is indexed in
+This README describes the locked `0.3.1` release. The public product story is
+[`docs/WHAT-IS-OUTFALL.md`](docs/WHAT-IS-OUTFALL.md). Everything else is indexed in
 [`docs/README.md`](docs/README.md). Start with:
 
 - [`docs/WHAT-IS-OUTFALL.md`](docs/WHAT-IS-OUTFALL.md) — the product in plain language and its stages
-- [`docs/STATUS.md`](docs/STATUS.md) — dated engineering snapshot: what works, what is measured, what is next
 - [`docs/WORKER-MODES.md`](docs/WORKER-MODES.md) — Guide/Delegated modes and the authorship invariant
 - [`docs/ARCHITECTURE-LENS.md`](docs/ARCHITECTURE-LENS.md) — ownership thesis and decision rules
 - [`docs/HARNESS-INTEGRATION.md`](docs/HARNESS-INTEGRATION.md) — the contract a harness codes against

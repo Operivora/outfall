@@ -8,7 +8,7 @@ Two things are tested here, and the first makes the second meaningful:
    reads as calls, and that each measured failure mode is *unreachable* rather
    than merely rejected afterwards.
 
-What is still unproven, and `docs/history/ROADMAP.md` §2 says so: llama.cpp enforces
+What is still unproven, and `historical notes` §2 says so: llama.cpp enforces
 this grammar, and llama.cpp is not in this suite. These tests establish that the
 grammar and the parser agree; they do not establish that llama.cpp reads the
 grammar the same way this recognizer does. That needs a run on real hardware.

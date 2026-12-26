@@ -1,7 +1,7 @@
 """M4 tests: RemoteWorkerProvider (fake remote).
 
 The Ollama worker provider used to be tested here too. It is gone — one runner,
-llama.cpp behind `local.provider: "completions"` (docs/history/ROADMAP.md §0.1) — and the
+llama.cpp behind `local.provider: "completions"` (historical notes §0.1) — and the
 surviving worker host is covered by `completion_host_test.py` and
 `worker_host_conformance_test.py`.
 """

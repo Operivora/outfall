@@ -6,7 +6,7 @@ set -euo pipefail
 
 fail=0
 
-blocked="$(git ls-files | grep -E '^(docs/team|product|docs/products|paper|\.iwe|\.opencode|\.pi|\.agents|agents)/|^(outfall-.*\.zip)$|(^|/)\.env' || true)"
+blocked="$(git ls-files | grep -E '^(docs/team|product|docs/products|paper|docs/history|\.iwe|\.opencode|\.pi|\.agents|agents)/|^(outfall-.*\.zip|docs/STATUS\.md)$|(^|/)\.env' || true)"
 if [ -n "$blocked" ]; then
   echo "Blocked internal or secret paths are tracked:"
   echo "$blocked"

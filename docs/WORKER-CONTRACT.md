@@ -4,8 +4,7 @@ Status: **design**, 2026-10-19. Supersedes the prompt-first approach: v1 shipped
 long runtime prompt describing the worker's job; v2 moves that knowledge into the
 weights and leaves the runtime prompt carrying only facts the model cannot know.
 
-Read `WORKER-MODES.md` first (what the worker is for) and `history/HANDOFF.md` §7h (the
-relay this contract has to serve).
+Read `WORKER-MODES.md` first (what the worker is for).
 
 ---
 
@@ -19,7 +18,7 @@ prompt assembled at request time. Three costs:
 2. **It is a runtime surface.** Anything that can write to the prompt can argue
    with it; the prompt is also the thing that drifts every time it is edited.
 3. **Behaviour is only as stable as that text.** A single-token prompt edit once
-   made the worker answer `NO` to everything (`history/HANDOFF.md` §4).
+   made the worker answer `NO` to everything.
 
 The live harness test made the gap concrete. Given a real harness's tool
 definitions — dsh's six-tool surface, ~1450 tokens of prompt — phi4-mini
@@ -331,7 +330,7 @@ way through the real stack — codespace completion host → gateway → OpenAI-
 harness-rendered tools and that the failure is the rendering's, not the relay's;
 the four dataset kinds with rendered bytes and a validator that round-trips them;
 the three-rate offline scorer, the completions/ollama-raw runners, and the stock
-baseline measured on 28 rendered rows (history/HANDOFF.md §7k).
+baseline measured on 28 rendered rows.
 
 **Planned:** the phi4-mini v2 training run (Kaggle/Colab `worker_kernel`), the GGUF
 export, and the release-bar measurement on the codespace llama.cpp runtime — the

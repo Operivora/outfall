@@ -3,13 +3,9 @@
 Quick orientation for coding agents. **Read this before exploring.** Most questions are
 answered here; only dig into files when a task requires detail.
 
-> **Start with [`docs/STATUS.md`](docs/STATUS.md).** It is the current state: what the
-> product is, what is verified, the two numbers that decide the next step, and what to
-> do in order. This file is the *map*; STATUS is the *state*.
->
-> **All current docs are indexed in [`docs/README.md`](docs/README.md).** Superseded
-> pages (build log, old roadmap, migration map, released changelog, earlier demos) live
-> in `docs/history/` and are not maintained.
+> **Start with [`docs/WHAT-IS-OUTFALL.md`](docs/WHAT-IS-OUTFALL.md) for the product story,
+> and [`docs/README.md`](docs/README.md) for the documentation index.** Current docs
+> describe this tree; the code and tests win on fact.
 
 ---
 
@@ -34,7 +30,7 @@ Node toolchain in the product.
 | `python/src/outfall/` | **The entire implementation.** FastAPI gateway, asyncio router, pydantic contracts, privacy gate, CLI, and the bundled vanilla-JS dashboard. |
 | `python/tests/` | 1,131 pytest tests at the locked 0.3.1 artifact. |
 | `python/src/outfall/gateway/site/` | The dashboard SPA — plain `index.html` / `app.js` / `styles.css` served as static assets. **No build step**; edit in place. |
-| `docs/` | Current design docs, indexed by `docs/README.md`. **`WHAT-IS-OUTFALL.md` is the plain-language product story** (what it is, what it does, outcomes, why); **`WORKER-MODES.md` is the two-mode detail** — the invariant and the delegation-authorship fix. Superseded pages are in `docs/history/` (not maintained). |
+| `docs/` | Current design docs, indexed by `docs/README.md`. **`WHAT-IS-OUTFALL.md` is the plain-language product story** (what it is, what it does, outcomes, why); **`WORKER-MODES.md` is the two-mode detail** — the invariant and the delegation-authorship fix.  |
 
 **This repository is pure Python.** There is no `package.json`, no bundler, and no Node toolchain.
 
@@ -64,8 +60,8 @@ The TypeScript implementation (`src/`, `dashboard/`, `scripts/`, `bin/`, `packag
 port reached parity. It is preserved permanently at git tag **`legacy-ts-final`**, and the
 predecessor TypeScript project `6yte96/alone` is archived on GitHub.
 
-Older docs in `docs/history/` still cite `src/core/decision.ts` etc. — those are *historical
-mapping rows*, not live file paths. Map them to `python/src/outfall/...`.
+Historical design notes are kept outside this repository; live paths are under
+`python/src/outfall/...`.
 
 Do not reintroduce a second language. If you need a bundler for the dashboard, add one to the
 Python project deliberately.

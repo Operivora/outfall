@@ -19,11 +19,8 @@ through a deterministic gate and a prepared crossing ledger written before the
 call. The model that holds the company's context is never the model that
 receives it.
 
-This page is the product in plain language, aligned to the founder-locked
-position (2026-12-20, revised 2026-12-21). The canonical positioning, product
-and roadmap files are kept local as founder-owned workspace docs; the stages and
-claims below follow them. `docs/STATUS.md` is the dated engineering snapshot;
-the code and tests win on fact.
+This page is the public product story: the stages and claims below describe this
+release, and the code and tests win on fact.
 
 ---
 
@@ -138,7 +135,7 @@ Outfall control plane
 
 ## The stages
 
-The founder-locked order (2026-12-21): prove the hybrid model architecture,
+The product stage order: prove the hybrid model architecture,
 then the Knowledge Box, then the learning mode for models, then fine tuning.
 The earlier proposed 0.5.0 scope is superseded by this order; training is not
 the first step.
@@ -169,7 +166,7 @@ after it wins its bar with rollback proven.
 
 ## What is shipped today (verified)
 
-Verified at the locked `v0.3.1` artifact (tag `v0.3.1`, commit `000a928`,
+Verified at the locked `v0.3.1` artifact (tag `v0.3.1`, commit `79c1347`,
 2026-12-16) — the code and tests are the authority:
 
 - Pure Python library, OpenAI Chat / Responses and Anthropic Messages gateway,
@@ -196,7 +193,7 @@ Verified at the locked `v0.3.1` artifact (tag `v0.3.1`, commit `000a928`,
 - One demo task kept **90.56 %** of a 4,574-character task local (432 crossed)
   — a single-run character ratio, not a savings claim.
 - Release lock: **0.3.1** is the locked published release and the Paper 1
-  artifact (GitHub release `v0.3.1`, tag `v0.3.1`, commit `000a928`, 2026-12-16;
+  artifact (GitHub release `v0.3.1`, tag `v0.3.1`, commit `79c1347`, 2026-12-16;
   Apache-2.0; 1,131 tests at that tag; PyPI pending a trusted-publisher fix).
   Later 0.4.0/0.5.0-line work is on development branches/the working tree, not
   tagged or published; the earlier proposed 0.5.0 scope is superseded by the
@@ -255,10 +252,10 @@ verified.
 
 | Question | Authoritative file |
 |---|---|
-| Why Outfall, for whom, what it is not, how to talk about it | founder-locked product docs (local); this page; `docs/README.md` |
-| Phases, milestones, metrics, gates | founder-locked product roadmap (local); this page ("The stages"); `docs/STATUS.md` |
-| What the product is and how it behaves | founder-locked product definition (local); this page; `docs/WORKER-MODES.md` |
-| What is verified right now and its numbers | `docs/STATUS.md` |
+| Why Outfall, for whom, what it is not, how to talk about it | this page; `docs/README.md` |
+| Phases, milestones, metrics, gates | this page ("The stages") |
+| What the product is and how it behaves | this page; `docs/WORKER-MODES.md` |
+| What is verified right now and its numbers | the code and tests |
 | Mechanisms | `docs/WORKER-MODES.md`, `docs/ARCHITECTURE-LENS.md`, `docs/RELATED-WORK.md` |
 | Reality | the code and tests |
 
