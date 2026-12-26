@@ -50,10 +50,7 @@ jobs:
             fi
           fi
 
-          if git ls-files | grep -E '^(docs/team|product|docs/products|paper|\.iwe|\.opencode|\.pi|\.agents|agents)/|^(outfall-.*\.zip)$|(^|/)\.env'; then
-            echo "Refusing to mirror internal paths to public"
-            exit 1
-          fi
+          bash .github/scripts/public-tree-guard.sh
 
           git push public HEAD:main
           echo "public main is synced to $(git rev-parse --short HEAD)"
