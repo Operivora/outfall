@@ -42,17 +42,3 @@ graphify-out/
 raw/
 
 nohup.out
-
-# Local team/product memory: kept in the working tree, outside git
-docs/team/
-product/
-
-# Local agent/editor tooling and team graph config (kept in working tree, outside git)
-.iwe/
-.opencode/
-.pi/
-
-# Local agent/tooling config (kept in working tree, outside git)
-.agents/
-/agents/
-docs/products/
