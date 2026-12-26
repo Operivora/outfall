@@ -38,7 +38,7 @@ with original data staying home.
 ## Install
 
 `0.3.1` is the locked published release and the Paper 1 artifact (GitHub
-release `v0.3.1`, tag `v0.3.1`, commit `e01327f`; Apache-2.0). Until it is
+release `v0.3.1`, tag `v0.3.1`, commit `d40bb39`; Apache-2.0). Until it is
 published to PyPI (trusted-publisher fix pending), install the release wheel
 directly:
 
@@ -122,7 +122,7 @@ procedure, and the worker applies it locally.
 ## Status
 
 **Release lock:** `0.3.1` is the locked published release and Paper 1 artifact
-(GitHub release `v0.3.1`, tag `v0.3.1`, commit `e01327f`, 2026-12-16;
+(GitHub release `v0.3.1`, tag `v0.3.1`, commit `d40bb39`, 2026-12-16;
 **1,131 hermetic tests**, **90 source files**, Apache-2.0, pure Python,
 `requires-python >= 3.12`, ruff + mypy strict clean). Later 0.4.0/0.5.0-line
 work is on development branches and the uncommitted working tree; it is not a
