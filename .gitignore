@@ -51,3 +51,8 @@ product/
 .iwe/
 .opencode/
 .pi/
+
+# Local agent/tooling config (kept in working tree, outside git)
+.agents/
+/agents/
+docs/products/

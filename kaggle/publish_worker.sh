@@ -11,7 +11,7 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# shellcheck source=home/byte96/byte-base/alone-codebase/alone-router/kaggle/_publish.sh
+# shellcheck source=./_publish.sh
 source "$HERE/_publish.sh"
 
 OUT="${1:?usage: publish_worker.sh <out-dir from the kernel> [slug]}"
