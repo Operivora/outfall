@@ -58,13 +58,13 @@ from pathlib import Path
 
 #: The pin the product shares (`llama_release.PINNED_BUILD`) — a measurement
 #: taken here means the same thing on your machine and on a codespace.
-PINNED_BUILD = "b11724"
+PINNED_BUILD = "b13710"
 RELEASE_REPO = "ggml-org/llama.cpp"
 RELEASE_API = "https://api.github.com/repos/{repo}/releases/tags/{build}"
 RELEASE_DOWNLOAD = "https://github.com/{repo}/releases/download/{build}/{asset}"
 
-#: Names are verified against the b11724 fixture (`llama_acquire_test.py`,
-#: which pins the real 36-asset listing), and the constructed name falls back
+#: Names are verified against the b13710 fixture (`llama_acquire_test.py`,
+#: which pins the real asset listing), and the constructed name falls back
 #: to the release's actual asset list when the download 404s — the "resolved,
 #: not constructed" rule, lightweight, because this cell pins one build.
 CUDA_BUILD = f"llama-{PINNED_BUILD}-bin-ubuntu-cuda-12.8-x64.tar.gz"
@@ -147,9 +147,16 @@ def _pick_build_asset(asset_names: list[str], accelerator: str) -> str:
         for name in asset_names
         if name.lower().endswith(suffixes) and not name.lower().startswith("cudart-llama-")
     ]
+    # Prefer the exact pinned names when the listing has them — b13710 ships
+    # both cuda-12.8 and cuda-13.5 x64 builds, and the cell's companion is
+    # matched to 12.8.
+    pinned = CUDA_BUILD if accelerator == "cuda" else CPU_BUILD
+    if pinned in archives:
+        return pinned
     fragments = ["bin-ubuntu-x64"]
     if accelerator == "cuda":
-        fragments.insert(0, "bin-ubuntu-cuda")
+        fragments.insert(0, "bin-ubuntu-cuda-12.8")
+        fragments.insert(1, "bin-ubuntu-cuda")
     for fragment in fragments:
         for name in archives:
             if fragment in name.lower():

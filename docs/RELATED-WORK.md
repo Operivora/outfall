@@ -60,7 +60,7 @@ turns the boundary into an enforceable invariant under the company's control.
 
 ## Status in the paper
 
-Paper 1 (the hybrid-boundary paper, pinned to the v0.3.1 artifact) cites
+Paper 1 (the hybrid-boundary paper, reported on the 0.3.2 hybrid-boundary release) cites
 Minions (arXiv:2502.15964) in its related-work and control-plane comparison.
 This page is the repository-side pointer so readers can see both the shared
 base and the different supervision, direction and boundary.

@@ -37,9 +37,9 @@ with original data staying home.
 
 ## Install
 
-`0.3.1` is the locked published release and the Paper 1 artifact (GitHub
-release `v0.3.1`, tag `v0.3.1`, commit `79c1347`; Apache-2.0). Until it is
-published to PyPI (trusted-publisher fix pending), install the release wheel
+`0.3.1` is the published GitHub release (tag `v0.3.1`, commit `79c1347`;
+Apache-2.0); **Paper 1 reports the 0.3.2 hybrid-boundary release** (2,486 tests,
+98 source files). Until 0.3.1 is published to PyPI, install the release wheel
 directly:
 
 ```bash
@@ -101,7 +101,7 @@ procedure, and the worker applies it locally.
 | **Deterministic gate** | generalise paths/hosts/repos → redact credentials → rescan → block. No model involved, so untrusted text cannot influence what is forwarded |
 | **Crossing ledger** | the exact payload is written *before* the provider call; an unwritable record blocks the call (`outfall crossings`, `GET /api/crossings`) |
 | **Audit log** | every gate outcome, JSONL, `outfall audit` |
-| **Knowledge Box** | built on the 0.4.0 development branch; **not in the 0.3.1 artifact** — local memory (facts, procedures, episodes, packs) with review, rollback, forget and bounded cited retrieval |
+| **Knowledge Box** | in the 0.3.2 tree; **not in the 0.3.1 artifact** — local memory (facts, procedures, episodes, packs) with review, rollback, forget and bounded cited retrieval |
 | **Training tooling** | `outfall train`: plan → dataset → train → eval → export from a source checkout; no scored tuned adapter shipped yet |
 | **Dashboard** | status, events, crossings, decisions, knowledge, config at `/dashboard` |
 
@@ -121,29 +121,32 @@ procedure, and the worker applies it locally.
 
 ## Status
 
-**Release lock:** `0.3.1` is the locked published release and Paper 1 artifact
-(GitHub release `v0.3.1`, tag `v0.3.1`, commit `79c1347`, 2026-12-16;
-**1,131 hermetic tests**, **90 source files**, Apache-2.0, pure Python,
-`requires-python >= 3.12`, ruff + mypy strict clean). Later 0.4.0/0.5.0-line
-work is on development branches and the uncommitted working tree; it is not a
-tagged/public release and is not claimed here.
+**Release and Paper 1 artifact:** **0.3.2** (hybrid boundary, tested 2026-12-27):
+**2,486 hermetic tests**, **98 source files**, Apache-2.0, pure Python,
+`requires-python >= 3.12`, ruff + mypy strict clean; latest 50-task hybrid run
+(Granite-4.2-3B worker + SubQ frontier) **40/50 usable (80%)** with 0 frontier
+failures; 50-task rubric benchmark final: Qwen3.5-4B 44/50 usable, 30/50 rubric
+pass (211/265 checks); Granite-4.2-3B 40/50 usable, 31/50 rubric pass (196/265);
+Granite-4.0-1B 33/50 usable, 17/50 rubric pass (145/265); frontier answers pass
+84–94% of checks vs 82–90% local. The published GitHub release is `v0.3.1`
+(tag `v0.3.1`, commit `79c1347`, 2026-12-16; 1,131 tests, 90 source files).
 
 Verified end to end with pi: local answers, gated delegation (one recorded run
 on one synthetic task kept 90.56 % of a 4,574-character dossier local, 432
 characters crossed — a character ratio, not a savings claim), worker-borrowed
 instructions on a failed tool, and a crossing ledger written before every call.
-Measured cloud worker: `Qwen4-35B-A3B-FP8` on one H100 80 GB with vLLM,
+Measured cloud worker: `Qwen4-35B-A3B-FP8` on one 80 GB GPU host with vLLM,
 262,144 served context, `six_tool_call%` 87.5 (n=32, bar ≥ 80).
 
 The worker fine-tune is in construction, not shipped: today's quality is
-whatever worker model you point it at. The stage order is: **Hybrid proof now;
-Knowledge Box built; Learning mode next; Fine tuning later; Frontier Guard and
-model-to-model collaboration are directions** — summarised in
-`docs/WHAT-IS-OUTFALL.md`.
+whatever worker model you point it at. The stage order is:
+**Hybrid proof now; Knowledge Box built; Learning mode next; Fine tuning
+later; Frontier Guard and model-to-model collaboration are directions** —
+summarised in `docs/WHAT-IS-OUTFALL.md`.
 
 ## Documentation
 
-Public product documentation lives in `docs/`:
+The public product documentation lives in `docs/`:
 
 - `WHAT-IS-OUTFALL.md` — the product in plain language and its stages
 - `README.md` — the documentation index
@@ -155,6 +158,7 @@ From a source checkout the same material is in `docs/`, indexed by
 - `WORKER-MODES.md` — the shipped modes and the authorship invariant
 - `ARCHITECTURE-LENS.md` — ownership thesis and decision rules
 - `HARNESS-INTEGRATION.md` — the contract a harness codes against (`/v1/capabilities`)
+- `KNOWLEDGE-BOX.md` — the local memory store and how it feeds training shifts
 - `DEMO.md` — run the demo, and what the real runs proved
 - `FAILURES.md` — what has already gone wrong on the training path, and the probe that guards it
 

@@ -1,15 +1,14 @@
-"""Policy arithmetic — budgets converted into hard caps, gates that cannot be
-switched off by a legacy flag.
+"""Policy arithmetic — opt-in budgets converted into hard caps, gates that
+cannot be switched off by a legacy flag.
 
-`maxCost` used to be prose in a prompt. These tests pin the replacement: a
-dollar bound that becomes a token cap, and a skip when the input alone spends
-the budget.
+`maxCost` used to be prose in a prompt. These tests pin the replacement: no
+default artificial ceiling, and an operator-configured dollar bound that
+becomes a token cap with a skip when the input alone spends the budget.
 """
 
 from __future__ import annotations
 
 from outfall.core.policy import (
-    DEFAULT_TOKEN_CEILING,
     MIN_USEFUL_TOKENS,
     budget_for,
     estimate_tokens,
@@ -31,17 +30,19 @@ def test_estimate_tokens_is_chars_over_four() -> None:
     assert estimate_tokens(0) == 1  # never zero — a request has some cost
 
 
-def test_without_pricing_the_ceiling_applies_and_nothing_is_claimed() -> None:
+def test_without_pricing_the_call_is_uncapped_and_nothing_is_claimed() -> None:
     b = budget_for(max_cost=0.5, pricing=None, est_input_tokens=100)
     assert b is not None
-    assert b.token_cap == DEFAULT_TOKEN_CEILING
+    assert b.token_cap is None
+    assert b.dollars == 0.5
     assert b.price_enforced is False
 
 
-def test_without_a_cap_there_is_nothing_to_convert() -> None:
+def test_without_a_configured_cap_pricing_alone_is_not_a_budget() -> None:
     b = budget_for(max_cost=None, pricing=(1.0, 2.0), est_input_tokens=100)
     assert b is not None
-    assert b.token_cap == DEFAULT_TOKEN_CEILING
+    assert b.token_cap is None
+    assert b.dollars is None
     assert b.price_enforced is False
 
 
@@ -58,8 +59,18 @@ def test_conversion_deducts_the_input_cost_first() -> None:
 def test_cap_with_never_exceeds_the_budget() -> None:
     b = budget_for(max_cost=1.0, pricing=(0.0, 1.0), est_input_tokens=0)
     assert b is not None
-    assert b.cap_with(99999) == DEFAULT_TOKEN_CEILING
+    assert b.token_cap == 1_000_000
+    assert b.cap_with(99999) == 99999
     assert b.cap_with(100) == 100
+    assert b.cap_with(None) == 1_000_000
+
+
+def test_uncapped_cap_with_honors_an_explicit_caller_cap() -> None:
+    b = budget_for(max_cost=None, pricing=None, est_input_tokens=0)
+    assert b is not None
+    assert b.cap_with(None) is None
+    assert b.cap_with(0) is None  # non-positive is defensively unset
+    assert b.cap_with(300) == 300
 
 
 def test_input_alone_breaks_the_budget_means_no_attempt() -> None:
@@ -74,10 +85,12 @@ def test_absurdly_small_affordability_is_skipped_not_clamped_up() -> None:
     assert MIN_USEFUL_TOKENS > 10
 
 
-def test_zero_output_price_cannot_be_enforced() -> None:
+def test_zero_output_price_leaves_output_uncapped_but_checks_input_budget() -> None:
     b = budget_for(max_cost=1.0, pricing=(1.0, 0.0), est_input_tokens=10)
     assert b is not None
-    assert b.token_cap == DEFAULT_TOKEN_CEILING
+    assert b.token_cap is None
+    assert b.price_enforced is True
+    assert budget_for(max_cost=0.000001, pricing=(1000.0, 0.0), est_input_tokens=100) is None
 
 
 def test_gate_warnings_call_out_an_ignored_legacy_flag() -> None:

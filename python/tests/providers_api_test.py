@@ -294,6 +294,53 @@ def test_providers_test_endpoint(tmp_path, monkeypatch) -> None:  # noqa: ANN001
     asyncio.run(gw.router.stop())
 
 
+def test_providers_test_error_scrubs_configured_and_detected_keys(tmp_path, monkeypatch) -> None:  # noqa: ANN001
+    """P3: `/api/providers/test` must not echo a credential from a provider error.
+
+    A provider may echo the key it rejected in its exception text. The
+    endpoint scrubs both the exact configured key (even unprefixed) and
+    detector-shaped secrets before returning the error to the dashboard.
+    """
+    gw = _gw(tmp_path)
+    client = TestClient(gw.app)
+    configured = "arbitraryproviderkey1234567890abcdef"
+    shaped = "sk-abcdefghijklmnop123"
+
+    class _BoomRemote:
+        type = "openai-compat"
+        name = "mistral"
+
+        async def call(self, model, messages, options=None):  # noqa: ANN001, ANN202
+            raise RuntimeError(f"401 invalid key {configured} and echoed {shaped}")
+
+        async def aclose(self) -> None:  # noqa: ANN201
+            pass
+
+    monkeypatch.setattr(pa, "build_provider", lambda cfg, key: _BoomRemote())
+    with client:
+        added = client.post(
+            "/api/providers/key",
+            json={"providerId": "mistral", "apiKey": configured, "model": "mistral-small-latest"},
+            headers=_h(),
+        )
+        assert added.status_code == 200
+
+        r = client.post(
+            "/api/providers/test",
+            json={"providerId": "mistral", "model": "mistral-small-latest"},
+            headers=_h(),
+        )
+        assert r.status_code == 200
+        out = r.json()
+        assert out["ok"] is False
+        assert "RuntimeError:" in out["error"]
+        body = r.text
+        assert configured not in body
+        assert shaped not in body
+        assert len(out["error"]) <= 340
+    asyncio.run(gw.router.stop())
+
+
 def test_providers_key_blocked_on_read_only(tmp_path) -> None:  # noqa: ANN001
     gw = _gw(tmp_path, read_only=True)
     client = TestClient(gw.app)

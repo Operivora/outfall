@@ -103,7 +103,13 @@ def _recovery_messages(task: dict[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
-def run(url: str, token: str, tasks: list[dict[str, Any]], timeout: float, max_tokens: int) -> list[dict[str, Any]]:
+def run(
+    url: str,
+    token: str,
+    tasks: list[dict[str, Any]],
+    timeout: float,
+    max_tokens: int | None = None,
+) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for task in tasks:
         kind = task.get("kind")
@@ -112,12 +118,16 @@ def run(url: str, token: str, tasks: list[dict[str, Any]], timeout: float, max_t
             if kind == "recovery"
             else [{"role": "user", "content": task["prompt"]}]
         )
+        # ADR-016: send no Outfall cap unless the caller asks for one. A
+        # reasoning frontier model can spend a small caller cap on hidden
+        # reasoning and return empty content (see 0.3.2 release notes).
         body: dict[str, Any] = {
             "model": "router",
             "messages": messages,
             "stream": False,
-            "max_tokens": max_tokens,
         }
+        if max_tokens is not None:
+            body["max_tokens"] = int(max_tokens)
         if kind in ("tools", "recovery"):
             body["tools"] = TOOLS
         started = time.monotonic()
@@ -158,8 +168,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--url", default="http://127.0.0.1:8890")
     ap.add_argument("--token", default="demo-token")
     ap.add_argument("--tasks", default=str(here / "eval_tasks.json"))
-    ap.add_argument("--timeout", type=float, default=600.0)
-    ap.add_argument("--max-tokens", type=int, default=512)
+    ap.add_argument("--timeout", type=float, default=900.0)
+    ap.add_argument(
+        "--max-tokens",
+        type=int,
+        default=None,
+        help="send max_tokens only when set; the default omits it (uncapped, ADR-016)",
+    )
     ap.add_argument("--out", help="write the per-task rows to this JSON file")
     args = ap.parse_args(argv)
 

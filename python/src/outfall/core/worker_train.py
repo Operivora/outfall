@@ -58,9 +58,27 @@ DEFAULT_BASE = "Qwen/Qwen2.5-1.5B-Instruct"
 #: would then generate past the turn into the next fabricated one.
 TURN_END = "<|end|>"
 
+#: Dataset filenames. The completion-protocol identity rows stay the default for
+#: the small completions-engine ladder; the native chat/tool rows (contract §11)
+#: are what a chat/tool Qwen4 base is served on (`local.provider: "openai"`).
+IDENTITY_DATASET = "worker_identity.jsonl"
+NATIVE_DATASET = "worker_outfall_qwen4.jsonl"
+
+#: Qwen4-35B-A3B's hardware envelope (ADR-009 §Hardware envelope). 35B
+#: parameters is ~70GB of bf16 weights, a different class from the small ladder
+#: bases: 24GB is the 4-bit QLoRA floor, 48GB the comfortable target, and 80GB
+#: the first card that can hold the bf16 base for LoRA at all.
+QWEN4_BASE = "Qwen/Qwen4-35B-A3B"
+QWEN4_WEIGHTS_GB = 70.0
+QWEN4_MIN_VRAM_GB = 24.0
+QWEN4_COMFORTABLE_VRAM_GB = 48.0
+QWEN4_BF16_VRAM_GB = 80.0
+
 # Bases by size. The floor of the ladder is deliberate: below ~0.5B the worker
 # cannot hold the two-move protocol, and a worker that cannot delegate is worse
-# than no worker at all.
+# than no worker at all. Qwen4-35B-A3B is deliberately *not* here until a
+# hardware probe proves a fit (ADR-009): it is selected explicitly via
+# `--base` / `OUTFALL_BASE_MODEL`.
 MODEL_LADDER: tuple[tuple[str, float, float], ...] = (
     # (model id, min GPU GB, min system RAM GB)
     ("Qwen/Qwen2.5-0.5B-Instruct", 0.0, 6.0),
@@ -103,8 +121,23 @@ class TrainPlan:
     # backward do not fit at *any* batch size, and 4-bit weights are 2.0GB of the
     # card instead. Training numerics change slightly; the shipped artifact does not.
     load_in_4bit: bool = False
+    # Which dataset/encoder the run reads: "completion" is the identity row
+    # shape (`worker_identity.jsonl`, rendered completion protocol), "native" is
+    # the contract §11 chat/tool shape (`worker_outfall_qwen4.jsonl`, tokenizer
+    # chat template over messages + target, OpenAI tool_calls). Set automatically
+    # for a Qwen4 / chat-tool base, or forced via `--native` /
+    # `OUTFALL_DATASET_KIND`.
+    dataset_kind: str = "completion"
+    # Set when the machine cannot run this base at all (e.g. Qwen4-35B-A3B on a
+    # card below 24GB or on CPU). The plan is still returned so `train plan` can
+    # show the honest memory report; `train()` refuses to start on it.
+    unsupported_reason: str | None = None
     reasons: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+
+    @property
+    def supported(self) -> bool:
+        return self.unsupported_reason is None
 
     def describe(self) -> str:
         hw = self.hw
@@ -116,6 +149,8 @@ class TrainPlan:
             + (f" ({hw.gpu_name})" if hw.gpu_name else ""),
             f"  precision       {self.dtype}"
             + (" (base loaded nf4 4-bit; the export is fp16)" if self.load_in_4bit else ""),
+            f"  dataset         {self.dataset_kind}"
+            + (" (native chat/tool rows)" if self.dataset_kind == "native" else ""),
             f"  machine         {hw.cpu_cores} cores, {hw.mem_gb:.0f}GB RAM"
             + (f", GPU {hw.gpu_memory_gb:.0f}GB" if hw.gpu else ", no GPU"),
             "",
@@ -128,6 +163,8 @@ class TrainPlan:
             f"  lora rank       {self.lora_r}",
             f"  parameters      {self.params_b:.1f}B" if self.params_b else "  parameters      unknown",
         ]
+        if self.unsupported_reason:
+            lines += ["", f"  NOT SUPPORTED   {self.unsupported_reason}"]
         if self.reasons:
             lines += ["", "  why this model:"]
             lines += [f"    - {r}" for r in self.reasons]
@@ -189,8 +226,17 @@ def lora_targets(model: Any) -> list[str]:
     Llama-shaped list names four separate ones, and peft raises when a target
     matches nothing. The names present in the model are the only version-proof
     answer — this is what a training run on phi4-mini needs.
+
+    Qwen4 MoE adds MLA-style attention projections (`q_a_proj`,
+    `kv_a_proj_with_mqa`, `q_b_proj`, `kv_b_proj`), per-expert MLP linears whose
+    leaf names are already `gate_proj`/`up_proj`/`down_proj`, and a router leaf
+    named `gate`. Everything is still membership-tested against the model's own
+    `named_modules()`: a candidate that does not exist is never requested. A
+    container ModuleList named `experts` is skipped when it has child modules —
+    peft would try to wrap the container, not its linears.
     """
-    present = {name.rsplit(".", 1)[-1] for name, _ in model.named_modules()}
+    entries = [(name, module) for name, module in model.named_modules() if name]
+    present = {name.rsplit(".", 1)[-1] for name, _ in entries}
     wanted = (
         "q_proj",
         "k_proj",
@@ -201,8 +247,27 @@ def lora_targets(model: Any) -> list[str]:
         "up_proj",
         "gate_up_proj",
         "down_proj",
+        "q_a_proj",
+        "kv_a_proj_with_mqa",
+        "q_b_proj",
+        "kv_b_proj",
+        "gate",
+        "experts",
     )
-    return [name for name in wanted if name in present]
+    containers = {
+        name
+        for name, _ in entries
+        if name.rsplit(".", 1)[-1] == "experts"
+        and any(other.startswith(name + ".") for other, _ in entries)
+    }
+    out: list[str] = []
+    for candidate in wanted:
+        if candidate not in present:
+            continue
+        if candidate == "experts" and containers:
+            continue
+        out.append(candidate)
+    return out
 
 
 def _params_b_from_config(config_path: Path) -> float | None:
@@ -223,16 +288,36 @@ def _params_b_from_config(config_path: Path) -> float | None:
         vocab = int(cfg.get("vocab_size") or 0)
         layers = int(cfg.get("num_hidden_layers") or 0)
         inter = int(cfg.get("intermediate_size") or 0)
+        num_experts = int(
+            cfg.get("num_experts")
+            or cfg.get("n_routed_experts")
+            or cfg.get("num_local_experts")
+            or 0
+        )
+        moe_inter = int(
+            cfg.get("moe_intermediate_size") or cfg.get("expert_intermediate_size") or 0
+        )
+        shared_inter = int(cfg.get("shared_expert_intermediate_size") or 0)
     except (TypeError, ValueError):
         return None
-    if not (hidden and vocab and layers and inter):
+    if not (hidden and vocab and layers):
         return None
     heads = int(cfg.get("num_attention_heads") or 0) or max(1, hidden // 128)
     kv_heads = int(cfg.get("num_key_value_heads") or heads)
     head_dim = int(cfg.get("head_dim") or 0) or max(1, hidden // heads)
     attn = hidden * (heads + 2 * kv_heads) * head_dim + hidden * hidden
     gated = str(cfg.get("hidden_act") or "silu").endswith(("silu", "gelu_pytorch_tanh"))
-    mlp = (3 if gated else 2) * hidden * inter
+    mult = 3 if gated else 2
+    if num_experts > 0 and moe_inter > 0:
+        # MoE (Qwen4-35B-A3B): total parameters are what has to sit on the card,
+        # so every expert counts, not only the active top-k.
+        mlp = num_experts * mult * hidden * moe_inter
+        if shared_inter > 0:
+            mlp += mult * hidden * shared_inter
+    elif inter > 0:
+        mlp = mult * hidden * inter
+    else:
+        return None
     embed = vocab * hidden * (1 if cfg.get("tie_word_embeddings", True) else 2)
     return (embed + layers * (attn + mlp)) / 1e9
 
@@ -258,11 +343,71 @@ def _params_b(model: str) -> float:
     return 0.5
 
 
-def plan_model(base_override: str | None = None) -> TrainPlan:
+def _model_config(model: str) -> dict[str, Any]:
+    path = Path(model) / "config.json"
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _is_qwen4_base(model: str) -> bool:
+    """Whether the id/path names Qwen4, or its local config describes it."""
+    if "qwen4" in model.lower():
+        return True
+    cfg = _model_config(model)
+    for key in ("model_type", "_name_or_path", "architectures"):
+        value = cfg.get(key)
+        text = " ".join(str(v) for v in value) if isinstance(value, list) else str(value or "")
+        if "qwen4" in text.lower():
+            return True
+    return False
+
+
+def _is_moe_config(model: str) -> bool:
+    cfg = _model_config(model)
+    if any(k in cfg for k in ("num_experts", "n_routed_experts", "num_local_experts")):
+        return True
+    return "moe" in str(cfg.get("model_type") or "").lower()
+
+
+def _resolve_dataset_kind(
+    model: str, param_b: float, native: bool | None
+) -> str:
+    """"native" chat/tool rows or "completion" identity rows.
+
+    An explicit argument wins over `OUTFALL_DATASET_KIND`, which wins over the
+    automatic choice: a Qwen4 base (or a large MoE checked out locally) is served
+    with native tool calls, so it trains on the §11 chat/tool rows.
+    """
+    if native is not None:
+        return "native" if native else "completion"
+    env_kind = os.environ.get("OUTFALL_DATASET_KIND", "").strip().lower()
+    if env_kind in ("native", "completion"):
+        return env_kind
+    if _is_qwen4_base(model) or (param_b >= 30.0 and _is_moe_config(model)):
+        return "native"
+    return "completion"
+
+
+def dataset_filename(dataset_kind: str) -> str:
+    """The JSONL filename a training run with this dataset kind reads."""
+    if dataset_kind == "native":
+        return NATIVE_DATASET
+    if dataset_kind == "completion":
+        return IDENTITY_DATASET
+    raise ValueError(f"unknown dataset kind {dataset_kind!r}; expected 'completion' or 'native'")
+
+
+def plan_model(base_override: str | None = None, *, native: bool | None = None) -> TrainPlan:
     """Pick a base model and hyperparameters from the hardware."""
     hw = hardware.probe()
     reasons: list[str] = []
     warnings: list[str] = []
+    unsupported_reason: str | None = None
 
     # A checkout on disk, a model mounted read-only under /kaggle/input, an HF id:
     # all three work. `OUTFALL_BASE_MODEL` is how a caller that cannot pass an
@@ -292,8 +437,71 @@ def plan_model(base_override: str | None = None) -> TrainPlan:
         reasons.append(f"{chosen} was given to this run, not chosen by the ladder")
 
     param_b = _params_b(chosen)
+    dataset_kind = _resolve_dataset_kind(chosen, param_b, native)
 
-    if hw.gpu and hw.cuda_available:
+    # Qwen4-35B-A3B and its 35B-class MoE relatives follow ADR-009's hardware
+    # envelope rather than the small ladder's fit rules: bf16 weights ≈ 70GB.
+    if _is_qwen4_base(chosen) or param_b >= 30.0:
+        device = "cuda" if hw.gpu and hw.cuda_available else "cpu"
+        batch = 1
+        max_len = 1024
+        reasons.append(
+            f"{param_b:.1f}B MoE/large base: bf16 weights are about "
+            f"{param_b * 2:.0f}GB (ADR-009 envelope: <24GB unsupported, 24GB 4-bit "
+            "QLoRA batch 1 checkpointed, 48GB 4-bit comfortable, >=80GB bf16)"
+        )
+        if device == "cpu":
+            dtype = "float32"
+            checkpointing = False
+            load_in_4bit = False
+            unsupported_reason = (
+                f"CPU training is not supported for a {param_b:.0f}B base: its bf16 "
+                f"weights are about {param_b * 2:.0f}GB and the 24GB GPU floor is already "
+                "below what this base needs"
+            )
+            warnings.append(unsupported_reason)
+        else:
+            budget = hw.gpu_memory_gb
+            if budget < QWEN4_MIN_VRAM_GB:
+                dtype = "bfloat16" if _bf16_supported() else "float16"
+                checkpointing = True
+                load_in_4bit = True
+                unsupported_reason = (
+                    f"below 24 GB not supported for {param_b:.0f}B: this base needs about "
+                    f"{param_b * 2:.0f}GB of bf16 weights and a {budget:.0f}GB GPU is under "
+                    "the 24GB 4-bit QLoRA floor; use a bigger card or fall back to a "
+                    "ladder base"
+                )
+                warnings.append(unsupported_reason)
+            elif budget >= QWEN4_BF16_VRAM_GB:
+                dtype = "bfloat16"
+                checkpointing = True
+                load_in_4bit = False
+                reasons.append(
+                    f"{budget:.0f}GB VRAM >= 80GB: bf16 LoRA on the ~{param_b * 2:.0f}GB "
+                    "base with gradient checkpointing (no 4-bit quantisation)"
+                )
+            elif budget >= QWEN4_COMFORTABLE_VRAM_GB:
+                dtype = "bfloat16" if _bf16_supported() else "float16"
+                checkpointing = False
+                load_in_4bit = True
+                reasons.append(
+                    f"{budget:.0f}GB VRAM: 4-bit QLoRA comfortable (base loaded nf4, "
+                    "batch 1, 1024-token window)"
+                )
+            else:
+                dtype = "bfloat16" if _bf16_supported() else "float16"
+                checkpointing = True
+                load_in_4bit = True
+                reasons.append(
+                    f"{budget:.0f}GB VRAM: 4-bit QLoRA at batch 1 with gradient "
+                    "checkpointing and a 1024-token window; slow but feasible"
+                )
+            warnings.append(
+                f"the base is {param_b:.1f}B: bf16 weights are about "
+                f"{param_b * 2:.0f}GB, so the plan keeps batch 1 and a 1024-token window"
+            )
+    elif hw.gpu and hw.cuda_available:
         device = "cuda"
         dtype = "bfloat16" if _bf16_supported() else "float16"
         # 200k-vocab logits in fp32 for the loss is the memory wall, not the
@@ -341,7 +549,7 @@ def plan_model(base_override: str | None = None) -> TrainPlan:
     # A 0.5B model needs a gentler touch or it loses what it already knows.
     lr = 1e-4 if param_b >= 1.5 else 5e-5
 
-    if device == "cpu":
+    if device == "cpu" and unsupported_reason is None:
         reasons.append("no usable GPU, so a small base keeps the run tractable")
         if param_b >= 1.5:
             # Measured the hard way: a Kaggle GPU-flagged kernel that gets 4 CPU
@@ -372,6 +580,8 @@ def plan_model(base_override: str | None = None) -> TrainPlan:
         params_b=param_b,
         gradient_checkpointing=checkpointing,
         load_in_4bit=load_in_4bit,
+        dataset_kind=dataset_kind,
+        unsupported_reason=unsupported_reason,
         reasons=reasons,
         warnings=warnings,
     )
@@ -453,8 +663,181 @@ def require_training_deps(*, quantized: bool = False) -> None:
         )
 
 
-def stage_dataset(out_dir: Path) -> dict:
-    """Build and validate the dataset. Refuses to continue if it is not clean."""
+def _native_arguments_text(value: Any) -> str:
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return "{}"
+    return json.dumps(value, ensure_ascii=False)
+
+
+def _native_tool_calls(raw: Any) -> list[dict[str, Any]]:
+    """Target tool_calls → OpenAI chat shape, accepting both authored shapes.
+
+    A row may store OpenAI's nested `{id?, type, function: {name, arguments}}`
+    (already canonical, kept) or the compact `{name, arguments}` form; in both
+    cases arguments become JSON text because that is what the chat template
+    renders and what the serving wire carries.
+    """
+    if not isinstance(raw, list):
+        raise RuntimeError("target.tool_calls must be a list")
+    out: list[dict[str, Any]] = []
+    for i, item in enumerate(raw):
+        if not isinstance(item, dict):
+            raise RuntimeError(f"target.tool_calls[{i}] must be an object")
+        fn = item.get("function")
+        if isinstance(fn, dict):
+            call: dict[str, Any] = {k: v for k, v in item.items() if k != "function"}
+            call.setdefault("type", "function")
+            call["function"] = {
+                "name": fn.get("name"),
+                "arguments": _native_arguments_text(fn.get("arguments")),
+            }
+        else:
+            call = {}
+            if "id" in item:
+                call["id"] = item["id"]
+            call["type"] = item.get("type", "function")
+            call["function"] = {
+                "name": item.get("name"),
+                "arguments": _native_arguments_text(item.get("arguments")),
+            }
+        name = call["function"].get("name")
+        if not isinstance(name, str) or not name:
+            raise RuntimeError(f"target.tool_calls[{i}] has no function name")
+        out.append(call)
+    return out
+
+
+def _native_turn_closed(full: str, prompt: str, content: str, tokenizer: Any) -> bool:
+    """Whether the chat template already closes the assistant turn.
+
+    If it does not, encoding stops at the content with no terminator and
+    generation runs past the turn. Only append eos/stop when the template did
+    not write one itself.
+    """
+    markers = {TURN_END, "<|im_end|>", "<|eot_id|>", "<|end_of_turn|>", "</s>"}
+    eos = getattr(tokenizer, "eos_token", None)
+    if isinstance(eos, str) and eos:
+        markers.add(eos)
+    tail = full.rstrip()
+    if any(m and tail.endswith(m.rstrip()) for m in markers):
+        return True
+    if content and full.startswith(prompt):
+        rest = full[len(prompt) :]
+        if rest.rstrip().endswith(content.rstrip()):
+            return False
+        if rest.rstrip() != content.rstrip():
+            return True
+    return False
+
+
+def encode_native_row(row: dict[str, Any], tokenizer: Any, max_length: int) -> dict[str, list[int]]:
+    """Encode one contract §11 native chat/tool row, labels only on the target.
+
+    The prompt comes from the tokenizer's own chat template with
+    `add_generation_prompt=True`, and the full conversation is the same template
+    with the assistant message appended. Truncating at `max_length` keeps labels
+    only after the whole prompt — a prompt that fills the window is refused so
+    nothing half a target is supervised. Unvalidated rows are refused.
+    """
+    if not isinstance(row, dict):
+        raise RuntimeError("native dataset row must be a JSON object")
+    row_id = row.get("id") or row.get("seed_key") or "?"
+    if row.get("validated") is not True:
+        raise RuntimeError(
+            f"{row_id}: row is not validated (validated must be true) — refusing to "
+            "train on unvalidated data"
+        )
+    messages = row.get("messages")
+    target = row.get("target")
+    if not isinstance(messages, list) or not messages:
+        raise RuntimeError(f"{row_id}: native row has no messages")
+    if not isinstance(target, dict):
+        raise RuntimeError(f"{row_id}: native row has no target object")
+    raw_content = target.get("content", "")
+    content = "" if raw_content is None else raw_content
+    if not isinstance(content, str):
+        raise RuntimeError(f"{row_id}: target.content must be a string")
+    tools = row.get("tools") or None
+    assistant: dict[str, Any] = {"role": "assistant", "content": content}
+    tool_calls = target.get("tool_calls")
+    if tool_calls:
+        assistant["tool_calls"] = _native_tool_calls(tool_calls)
+
+    prompt = tokenizer.apply_chat_template(
+        messages, tools=tools, tokenize=False, add_generation_prompt=True
+    )
+    full = tokenizer.apply_chat_template(
+        [*messages, assistant], tools=tools, tokenize=False, add_generation_prompt=False
+    )
+    if not isinstance(prompt, str) or not isinstance(full, str):
+        raise RuntimeError(f"{row_id}: apply_chat_template did not return text")
+    if not _native_turn_closed(full, prompt, content, tokenizer):
+        eos = getattr(tokenizer, "eos_token", None)
+        end = eos if isinstance(eos, str) and eos else TURN_END
+        full = full + end
+
+    prompt_ids = list(tokenizer(prompt, add_special_tokens=False).input_ids)
+    n = max_length
+    if len(prompt_ids) + 1 >= n:
+        raise RuntimeError(
+            f"{row.get('seed_key', '?')}: prompt is {len(prompt_ids)} tokens and "
+            f"max_length is {n} — nothing would be supervised"
+        )
+    full_ids = list(tokenizer(full, add_special_tokens=False).input_ids)
+    if full_ids[: len(prompt_ids)] != prompt_ids:
+        raise RuntimeError(
+            f"{row_id}: full chat rendering does not extend the prompt rendering"
+        )
+    target_ids = full_ids[len(prompt_ids) :]
+    if not target_ids:
+        raise RuntimeError(f"{row_id}: assistant target rendered no tokens")
+    return {
+        "input_ids": full_ids[:n],
+        "labels": [-100] * len(prompt_ids) + target_ids[: n - len(prompt_ids)],
+    }
+
+
+def load_native_rows(path: Path) -> list[dict[str, Any]]:
+    """Read `worker_outfall_qwen4.jsonl`; refuse any row lacking `validated: true`."""
+    rows: list[dict[str, Any]] = []
+    text = path.read_text(encoding="utf-8")
+    for lineno, line in enumerate(text.splitlines(), start=1):
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError as exc:
+            raise RuntimeError(f"{path}:{lineno}: invalid JSON: {exc}") from exc
+        if not isinstance(row, dict):
+            raise RuntimeError(f"{path}:{lineno}: row must be a JSON object")
+        if row.get("validated") is not True:
+            raise RuntimeError(
+                f"{path}:{lineno} ({row.get('id', '?')}): row is not validated "
+                "(validated must be true) — refusing to train on unvalidated data"
+            )
+        rows.append(row)
+    return rows
+
+
+def _source_data_dir() -> Path:
+    """Find the checkout's `python/tools/data` directory, from source or cwd."""
+    for parent in Path(__file__).resolve().parents:
+        for cand in (parent / "python" / "tools" / "data", parent / "tools" / "data"):
+            if cand.is_dir():
+                return cand
+    return Path("python/tools/data")
+
+
+def stage_dataset(out_dir: Path, *, source_dir: Path | None = None) -> dict:
+    """Build and validate the dataset. Refuses to continue if it is not clean.
+
+    The completion-protocol identity rows are generated here. When the checkout
+    already carries the validated native Qwen4 dataset
+    (`python/tools/data/worker_outfall_qwen4.jsonl`, contract §11), it is copied
+    alongside them so a native run has both files staged; its absence is fine.
+    """
     build, validate_mod = _dataset_module()
 
     examples = build.generate(seed_count_multiplier=4)
@@ -469,15 +852,31 @@ def stage_dataset(out_dir: Path) -> dict:
         )
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    train, test = build.write_jsonl(examples, out_dir / "worker_identity.jsonl")
+    train, test = build.write_jsonl(examples, out_dir / IDENTITY_DATASET)
     kinds: dict[str, int] = {}
     for e in examples:
         kinds[e.kind] = kinds.get(e.kind, 0) + 1
-    return {"total": len(examples), "train": train, "test": test, "kinds": kinds}
+    qwen4_info: dict[str, Any] | None = None
+    src_qwen4 = (source_dir or _source_data_dir()) / NATIVE_DATASET
+    if src_qwen4.is_file():
+        dest = out_dir / NATIVE_DATASET
+        if src_qwen4.resolve() != dest.resolve():
+            shutil.copy2(src_qwen4, dest)
+        rows = sum(1 for line in dest.read_text(encoding="utf-8").splitlines() if line.strip())
+        qwen4_info = {"path": str(dest), "rows": rows}
+    return {
+        "total": len(examples),
+        "train": train,
+        "test": test,
+        "kinds": kinds,
+        "qwen4": qwen4_info,
+    }
 
 
 def train(plan: TrainPlan, data_dir: Path, out_dir: Path) -> dict:
     """LoRA fine-tune. Assistant tokens only; 4-bit weights when the card needs it."""
+    if plan.unsupported_reason:
+        raise RuntimeError(plan.unsupported_reason)
     require_training_deps(quantized=plan.load_in_4bit)
     import torch
     from peft import LoraConfig, get_peft_model
@@ -534,23 +933,33 @@ def train(plan: TrainPlan, data_dir: Path, out_dir: Path) -> dict:
         gpu("weights loaded")
     model.config.use_cache = False
 
-    rows = [json.loads(line) for line in (data_dir / "worker_identity.jsonl").read_text().splitlines()]
+    dataset_name = dataset_filename(plan.dataset_kind)
+    if plan.dataset_kind == "native":
+        rows = load_native_rows(data_dir / dataset_name)
+    else:
+        rows = [json.loads(line) for line in (data_dir / dataset_name).read_text().splitlines()]
     train_rows = [r for r in rows if r.get("split", "train") == "train"]
     test_rows = [r for r in rows if r.get("split", "train") == "test"]
+    if not train_rows:
+        raise RuntimeError(f"{dataset_name} has no train split rows — nothing to train on")
 
     def encode(row: dict) -> dict:
         """Prompt/target from the row, truncated together at `max_length`.
 
-        A rendered row (`prompt` — the bytes the host sends, tools block included)
-        is used verbatim: the product owns this format (§7i), and re-rendering it
-        through the model's chat template is exactly how the worker once learned
-        to wrap its own calls in the wrong shape. The prompt-era rows are rendered
-        with the template as before.
+        Native chat/tool rows (`dataset_kind == "native"`) go through the
+        tokenizer's chat template with only the assistant target supervised.
+        For completion rows, a rendered row (`prompt` — the bytes the host
+        sends, tools block included) is used verbatim: the product owns this
+        format (§7i), and re-rendering it through the model's chat template is
+        exactly how the worker once learned to wrap its own calls in the wrong
+        shape. The prompt-era rows are rendered with the template as before.
 
         Only the target is supervised, and only after the whole prompt — a label
         that starts inside the prompt, or a prompt that fills the window, teaches
         the model to emit half a move.
         """
+        if plan.dataset_kind == "native":
+            return encode_native_row(row, tok, plan.max_length)
         n = plan.max_length
         prompt = row["prompt"] or tok.apply_chat_template(
             row["messages"], tokenize=False, add_generation_prompt=True
@@ -673,6 +1082,7 @@ def train(plan: TrainPlan, data_dir: Path, out_dir: Path) -> dict:
     pm.save_pretrained(str(out_dir / "adapter"))
     tok.save_pretrained(str(out_dir / "adapter"))
     return {
+        "datasetKind": plan.dataset_kind,
         "supervisedTokensFirstRow": supervised,
         "trainRows": len(train_rows),
         "testRows": len(test_rows),
@@ -977,4 +1387,16 @@ def register(gguf_path: Path, name: str = "outfall-worker", models_dir: str | No
     }
 
 
-__all__ = ["TrainPlan", "evaluate", "export_gguf", "plan_model", "register", "stage_dataset", "train"]
+__all__ = [
+    "TrainPlan",
+    "dataset_filename",
+    "encode_native_row",
+    "evaluate",
+    "export_gguf",
+    "load_native_rows",
+    "lora_targets",
+    "plan_model",
+    "register",
+    "stage_dataset",
+    "train",
+]

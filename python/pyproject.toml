@@ -1,6 +1,6 @@
 [project]
 name = "outfall"
-version = "0.3.1"
+version = "0.3.2"
 description = "Owned-model control plane for companies: a local worker answers first, authors everything that leaves through a deterministic gate and prepared crossing ledger, and borrows frontier specialists for hard work."
 readme = "README.md"
 requires-python = ">=3.12"

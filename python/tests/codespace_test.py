@@ -47,6 +47,11 @@ from outfall.core.runners.codespace import CodespaceRunner, strip_markers
 from outfall.core.runners.manager import RunnerManager
 from outfall.gateway.gateway import LlmGateway
 
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="the fake gh/ssh harness is a POSIX bash+python script; the codespace path is exercised on Linux CI",
+)
+
 # ---------------------------------------------------------------------------
 # The fake `gh`
 # ---------------------------------------------------------------------------

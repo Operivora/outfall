@@ -14,9 +14,11 @@ from __future__ import annotations
 import builtins
 from dataclasses import dataclass, field
 
+import httpx
+
 from outfall.contracts import ProviderConfig
 
-from .health import AccountHealth, PoolHealth
+from .health import AccountHealth, PoolHealth, redact_error_text, register_secret
 from .remote.anthropic import AnthropicConfig, AnthropicProvider
 from .remote.base import IRemoteProvider, ProviderCallOptions, ProviderCallResult
 from .remote.openai_compat import OpenAICompatConfig, OpenAICompatProvider
@@ -44,6 +46,8 @@ def build_provider(cfg: ProviderConfig, api_key: str) -> IRemoteProvider:
                 models=cfg.models,
                 default_model=cfg.default_model,
                 pricing=pricing,
+                temperature=cfg.temperature,
+                max_output_tokens=cfg.max_output_tokens,
             )
         )
     if cfg.type == "openai-compat":
@@ -57,6 +61,7 @@ def build_provider(cfg: ProviderConfig, api_key: str) -> IRemoteProvider:
                 pricing=pricing,
                 reasoning_effort=cfg.reasoning_effort,
                 temperature=cfg.temperature,
+                max_output_tokens=cfg.max_output_tokens,
             )
         )
     raise ValueError(f"Unknown remote provider type: {cfg.type}")
@@ -94,6 +99,36 @@ def is_provider(obj: ConfiguredProvider) -> bool:
     return not isinstance(obj, ProviderConfig)
 
 
+def _scrub_exception(exc: Exception) -> Exception:
+    """Return an exception whose message has no configured credential in it.
+
+    Built-in providers already raise a sanitized detail, but a raw or custom
+    provider may echo one. Re-raising the original when nothing changes keeps
+    the exception type (and `response.status_code` classification) intact.
+    """
+    raw = str(exc)
+    cleaned = redact_error_text(raw)
+    if cleaned == raw:
+        return exc
+    if isinstance(exc, httpx.HTTPStatusError):
+        # `str(err)` appends " for url '…'"; rebuild from the detail alone so
+        # the suffix is not duplicated.
+        if exc.args and isinstance(exc.args[0], str):
+            safe_detail = redact_error_text(exc.args[0])
+            if safe_detail != exc.args[0]:
+                return httpx.HTTPStatusError(
+                    safe_detail, request=exc.request, response=exc.response
+                )
+            return exc
+        return RuntimeError(cleaned)
+    if isinstance(exc, httpx.HTTPError):
+        try:
+            return type(exc)(cleaned)
+        except TypeError:
+            return RuntimeError(cleaned)
+    return RuntimeError(cleaned)
+
+
 class RemoteProviderRegistry:
     def __init__(self) -> None:
         self._pools: dict[str, Pool] = {}
@@ -103,6 +138,13 @@ class RemoteProviderRegistry:
         if isinstance(config, ProviderConfig):
             cfg = config
             builders = account_keys(cfg)
+            # Remember every configured credential value so provider error text
+            # echoing it can be scrubbed even when its shape has no detector
+            # rule (Mistral, Together, Cohere, a private host's token).
+            for account in builders:
+                key = account.get("api_key")
+                if isinstance(key, str):
+                    register_secret(key)
             instances: list[IRemoteProvider] = []
             labels: list[str] = []
             for i, account in enumerate(builders):
@@ -155,9 +197,9 @@ class RemoteProviderRegistry:
         Round-robin alone keeps drawing a revoked key until it happens to be the
         one picked, so every request pays a wasted attempt and some fail outright
         even though another account would have worked. Accounts in cooldown are
-        skipped; if *every* account is cooling down the soonest to recover is
-        tried rather than failing immediately, because a call is better than a
-        hard error.
+        skipped and never tried early; if *every* account is cooling down the call
+        raises `RuntimeError` naming the soonest retry instead of hammering a
+        backed-off key.
         """
         pool = self._pools.get(provider_name)
         if not pool or not pool.instances:
@@ -186,16 +228,22 @@ class RemoteProviderRegistry:
                 acct.record_failure(exc)
                 last_error = exc
                 label = pool.labels[idx] if idx < len(pool.labels) else f"#{idx + 1}"
+                backoff = (
+                    "no backoff"
+                    if acct.last_failure_class == "other"
+                    else f"backing off {acct.backoff_level}"
+                )
+                detail = redact_error_text(str(exc), limit=300) or type(exc).__name__
                 print(
                     f"[outfall] {provider_name}/{label} failed "
-                    f"({acct.last_failure_class}), backing off {acct.backoff_level}: {exc}"
+                    f"({acct.last_failure_class}), {backoff}: {detail}"
                 )
                 continue
             acct.record_success()
             return result
 
         if last_error is not None:
-            raise last_error
+            raise _scrub_exception(last_error)
         raise RuntimeError(
             f"Every account for {provider_name} is in backoff; "
             f"next retry in {min(a.cooldown_remaining() for a in accounts):.0f}s"

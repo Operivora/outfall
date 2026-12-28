@@ -34,8 +34,9 @@ from .util import (
     enqueue_bounded,
     finish_reason,
     json_dumps,
+    max_tokens_value,
     num,
-    private_ask_refusal,
+    private_target_refusal,
     pump_until_done,
     result_error,
     route_summary,
@@ -44,7 +45,9 @@ from .util import (
     tokens_delta,
 )
 
-# Honoured on /v1/messages. `max_tokens` is required by the Anthropic schema.
+# Honoured on /v1/messages. Anthropic's upstream API requires `max_tokens`,
+# but the gateway treats omitted as uncapped (the Anthropic provider sends its
+# own required default, 16384, unless a caller/operator cap is set).
 # Anything else is rejected rather than ignored — see `ANTHROPIC_NOOP` for the
 # fields that are accepted for client compatibility but do nothing.
 ANTHROPIC_SUPPORTED = frozenset(
@@ -620,13 +623,17 @@ async def handle_anthropic_messages(gw: Any, request: Request) -> Any:
     model = body.get("model")
     model = model if isinstance(model, str) and model else "router"
     stream = body.get("stream") is True
-    max_tokens_v = num(body.get("max_tokens"))
-    max_tokens = int(max_tokens_v) if max_tokens_v is not None else 4096
+    max_tokens, problem = max_tokens_value(body.get("max_tokens"), "max_tokens")
+    if problem:
+        return JSONResponse(anthropic_error(400, problem), status_code=400)
+    # Absent stays None: no Outfall cap is passed to the remote provider
+    # (provider/model default applies), while the local worker turn still gets
+    # the router's own runaway guard cap.
     temperature = num(body.get("temperature"))
     temperature = float(temperature) if temperature is not None else None
     target = to_target(resolve_model(model, gw.router))
     effective_private = private or gw.router.default_private
-    refusal = private_ask_refusal(effective_private, target)
+    refusal = private_target_refusal(effective_private, target)
     if refusal:
         # Before the non-stream branch *and* the SSE generator: a stream must
         # not start a 200 and then report this as an error frame.

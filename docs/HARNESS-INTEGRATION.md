@@ -77,6 +77,16 @@ full OpenAI schema:
 ```json
 {
   "role": "privacy-gated router",
+  "base_urls": { "openai": "/v1", "anthropic": "" },
+  "surfaces": {
+    "chat_completions": "/v1/chat/completions",
+    "responses": "/v1/responses",
+    "models": "/v1/models",
+    "anthropic_messages": "/v1/messages",
+    "anthropic_count_tokens": "/v1/messages/count_tokens",
+    "capabilities": "/v1/capabilities",
+    "health": "/health"
+  },
   "chat_completions": {
     "path": "/v1/chat/completions",
     "protocols": ["openai", "anthropic"],
@@ -120,7 +130,10 @@ full OpenAI schema:
 ```
 
 `supports` is generated from the same constant the handler enforces against, so
-it cannot drift from reality.
+it cannot drift from reality. `base_urls` and `surfaces` are paths only (no
+host): `/v1` is the OpenAI Chat/Responses base and the empty path is the gateway
+root Anthropic clients append `/v1/messages` to. Every advertised path is a
+registered route and a drift test keeps it that way.
 
 Anthropic clients that budget before composing a turn can use
 `POST /v1/messages/count_tokens`. It returns the router's advisory
@@ -162,14 +175,14 @@ retry.
 | `messages` | Standard roles. In a prose turn, client `system` messages are forwarded **untrusted** — wrapped so they cannot act as router instructions. In an agentic turn (tools or tool history present) `system`/`developer` messages are kept as a **bounded caller-context excerpt** inside Outfall's worker prompt; `user`, `assistant.tool_calls` and `tool` history are relayed. |
 | `stream` | SSE. Chunks are OpenAI `chat.completion.chunk`; terminates with `data: [DONE]`. `/v1/messages` emits Anthropic events. |
 | `tools` | Relayed to the **local worker**. OpenAI definitions go to `/v1/chat/completions`; Anthropic `{name, description, input_schema}` go to `/v1/messages`. Tool calls come back as `message.tool_calls` / `delta.tool_calls`, or Anthropic `tool_use` blocks / `input_json_delta`. **Nothing executes server-side.** Tool turns never call a remote. |
-| `tool_choice` | Honoured. `auto`, `none` (remove the surface and answer in prose), `required`, or a named function. A named tool narrows the surface to that tool; `required` makes the completion-host grammar insist on a call, and a chat-shaped host also receives the field plus the state line. |
-| `parallel_tool_calls` | Honoured on the local route. `false` states one call and caps the completion-host grammar at one; `true` leaves the model's own choice. A chat-shaped host is directed to one call but its runtime decides. |
+| `tool_choice` | Honoured. `auto`, `none` (remove the surface and answer in prose), `required`, or a named function. A named tool narrows the surface to that tool; `required` makes the completion-host grammar insist on a call, and a chat-shaped host also receives the field plus the state line. The router also enforces the policy on returned calls: `none` drops every call, a named choice keeps only that tool, and the router's own consult tool is never offered or run under `none`/a forced caller tool. |
+| `parallel_tool_calls` | Honoured on the local route. `false` states one call, caps the completion-host grammar at one, and the router keeps at most one returned call; `true` leaves the model's own choice. A chat-shaped host is directed to one call but its runtime decides. |
 | `stop` / `stop_sequences` | Applied to **local worker generation** (including tool turns). Not forwarded on a delegated prose turn: a caller's stop text is not part of the worker-authored brief and must not cross the gate unrecorded. |
 | `top_p`, `top_k`, `seed` | Forwarded where the wire supports them; local generation applies them. Determinism is the runtime's, not a router guarantee. |
-| `user`, `service_tier`, Anthropic `metadata`/`thinking` | Accepted for client compatibility; listed under `accepted_noop` in `/v1/capabilities`. They do not change routing. `thinking` content is not returned. |
-| `outfall` | `{"private": true}` marks the whole task private: no sanitizer, no teacher, no provider. `x-outfall-private: true` is the header spelling; a malformed value is a 400, never a silent downgrade. `privacy.defaultPrivate` makes it the install-wide default. |
-| `temperature` | Accepted and applied on both routes. |
-| `max_tokens` / `max_completion_tokens` | **This is the real bound on a remote call.** Enforced as a hard provider limit, not a request. On the local route it is capped to the room the worker's context has left (and a `length` finish reason says if that cap was hit). |
+| `user`, `service_tier`, Anthropic `metadata`/`thinking` | Accepted for client compatibility; listed under `accepted_noop` in `/v1/capabilities`. They do not change routing. `thinking` content is not returned. `metadata` is **not** a private marker: `metadata.private` is ignored on Anthropic/Responses and refused on Chat Completions — use `x-outfall-private: true` or `outfall.private`. |
+| `outfall` | `{"private": true}` marks the whole task private: no sanitizer, no teacher, no provider. `x-outfall-private: true` is the header spelling; a malformed value is a 400, never a silent downgrade. `privacy.defaultPrivate` makes it the install-wide default. A private request selecting an explicit remote model is a 400 before any stream starts, with no crossing record. |
+| `temperature` | Accepted and applied on both routes. A provider config `temperature` is a fixed constraint and **wins over the caller** (e.g. SubQ Savant requires 1.0); otherwise the caller value is sent (OpenAI-compatible defaults to 0.1; Anthropic omits the field when neither is set). |
+| `max_tokens` / `max_completion_tokens` | **Optional caller cap; omitted means uncapped (ADR-016). Honoured on every surface, including `model: guide`/ask paths.** A non-positive or non-integer value is a 400 on every surface; an explicit positive value is sent as the remote provider limit, taking the minimum with any operator cap (`teacher.maxOutputTokens`, target `maxCost`+pricing) and clamped to the provider/model maximum. Omitted sends no Outfall cap: OpenAI-compatible providers omit `max_tokens` entirely (provider/model default applies); Anthropic providers send their required generous default clamped to the model max — 16384 for `claude-sonnet-4`/`claude-opus-4`/`claude-3-7-sonnet`, 8192 for `claude-3-5-haiku-latest`/`claude-3-5-sonnet`, 4096 for `claude-3-opus`/`claude-3-sonnet`/`claude-3-haiku`, unknown/default 16384; optional `provider.maxOutputTokens` overrides that map/clamp. The ledger records the exact cap sent whenever one is sent (Anthropic required default, caller cap, teacher cap, or operator `maxCost`+pricing — cost estimates use that cap), and `maxOutputTokens: null` with null cost estimates only when the request truly omits the field. On the local route an omitted cap still gets the worker's own runaway-guard cap (1024) capped to the room the worker's context has left (and a `length` finish reason says if that cap was hit). A remote 200 with no content is recorded as `reasoning_only` and another failed attempt; when the caller omitted `max_tokens` the same target gets one bounded retry (at 8192 when uncapped, never above the provider/model max or a configured priced budget; an Anthropic default cap is not retried down to a smaller cap), recorded truthfully as the actual cap sent. `teacher.maxOutputTokens` is optional with no default cap; a configured value is explicit like a caller cap (no retry beyond it). `delegation.defaults.maxCost` and `teacher.targets[].maxCost` are optional with no default budget; when configured with provider `pricing` they convert to a hard token cap clamped to the provider/model maximum and still skip unaffordable targets (`budget_skip`). Provider quotas remain opt-in. A cancelled teacher call closes its prepared crossing and writes one failed `remote` request-log row. |
 | `response_format` | `{"type": "text"}` is accepted as a no-op. `json_object` / `json_schema` are refused with the field named: the worker answers in prose and does not guarantee a schema. |
 | `store` | `false` only. The router persists no completion, so `true` is refused — with the field named, not ignored. |
 | `stream_options.include_usage` | Honoured. Usage always rides the final chunk; any other key in the object is refused. |
@@ -255,7 +268,8 @@ conversation never leaves. That is the whole outbound story now:
 - **No brief, no crossing.** There is no fallback to the conversation, even when
   the worker is missing, the gate blocks, or the ledger cannot be written.
 - **Private is absolute.** `x-outfall-private: true` or `outfall.private` means
-  no sanitizer and no provider, even if the worker fails.
+  no sanitizer and no provider, even if the worker fails or the request selects
+  a remote model. `metadata.private` is not a marker.
 
 `privacy.rehydrateToolArgs` is still accepted in config for compatibility, but
 with no remote tool relay there are no remote-authored arguments to restore.
@@ -269,7 +283,7 @@ with no remote tool relay there are no remote-authored arguments to restore.
 | `router` | Local worker first; escalate when it cannot answer. **Default.** With tools present, runs the local worker only — a tool turn carries the harness conversation, not a worker-authored handover, so there is nothing to send. |
 | `local` | Force the worker. No delegation, so nothing leaves the machine. A `DELEGATE` gets one corrective nudge; if the worker still will not answer, the turn returns a **normal completion** with a `fallback` event — never a 500 and never a crossing. A worker-emitted `ASK` or a failed-tool auto-ask/consult never reaches a teacher either; private and local-only turns have no sanitizer/teacher/provider path. |
 | `<worker model id>` | Same as `local`, matched against the loaded model. |
-| `<provider>` or `<provider/model>` | Force one remote for a **prose** turn. Still privacy-gated. On a tools turn it is a 400: remote tool relay is retired. |
+| `<provider>`, `<provider/model>` or an enabled provider's model id | Force one remote for a **prose** turn (no local worker first). Still privacy-gated; an unreachable target stays local and says so. On a tools turn it is a 400: remote tool relay is retired. Unknown model names fall back to `router`. |
 
 `GET /v1/models` lists every routable id. Each id it advertises round-trips
 through the router — a catalog entry you cannot call is worse than none.
@@ -320,6 +334,14 @@ A harness must treat that as an incomplete turn even though text arrived: retry
 the request, and never execute a tool call assembled from a partial response
 (the router sends none after a mid-stream failure). The matching `error` event
 carries `midStream: true`, `errorClass`, a redacted `detail` and `tokensOut`.
+Before the first token, a non-2xx provider response carries its bounded,
+credential-redacted error message (JSON `error.message` or a plain body; the
+exact configured provider key values are scrubbed case-insensitively before
+and after the detector's tightened credential-shape redaction — including
+16+ character truncated prefixes — and word-like hyphen/underscore or
+CamelCase model names and identifiers in any case are not mistaken for keys)
+in the raised detail, crossing result and failed `remote` row; 4xx failures
+do not put the provider account into cooldown.
 
 ---
 
@@ -582,8 +604,8 @@ What the generated block encodes, and why each part matters:
 | `baseUrl` ending in `/v1` | pi appends `/chat/completions` to it; without `/v1` the request 404s. |
 | `authHeader: true` | sends the key as `Authorization: Bearer`, which the gateway accepts (alongside `x-api-key`). |
 | `compat.*` | `supportsDeveloperRole` and `supportsUsageInStreaming` are **on**: `developer` is mapped to `system` and kept as bounded caller context, and `include_usage` is honoured. `supportsStore` stays off because only `store: false` is accepted; `supportsReasoningEffort` stays off because that field is not honoured. |
-| `contextWindow: local.nCtx + 4096` | pi clamps `max_tokens` to `contextWindow − prompt − safety`; an exactly-honest window makes pi ask for **1** token on a long task, and the router would carry that cap to the remote. The extra room is pi's budgeting headroom only — the router still refuses a turn that does not fit `local.nCtx`. |
-| `maxTokens: min(4096, max(1024, nCtx))` | the remote answer budget. A small cap truncates a specialist answer mid-sentence; the worker turn is still capped by the router to the room its own context has left. |
+| `contextWindow: max(local.nCtx + 8192, 32768)` | pi clamps `max_tokens` to `contextWindow − prompt − safety` (4096); an exactly-honest window makes pi ask for **1** token on a long task, and the router would carry that cap to the remote. The extra room is pi's budgeting headroom only — the router still refuses a turn that does not fit `local.nCtx`. |
+| `maxTokens: <advertised pi window>` | the default output budget pi asks for (`pi_default_max_tokens` = the advertised window; `--max-tokens` overrides, capped at the window), so pi's own clamp decides without a smaller Outfall cap truncating a specialist answer. The router carries only an explicit caller cap; omitted remote calls stay uncapped (ADR-016), and the worker turn is still capped by the router to the room its own context has left. |
 
 Measured against pi 1.4.0 with the old compat switches (developer and usage
 off), the request body was exactly `model`, `messages`, `stream`, `max_tokens`

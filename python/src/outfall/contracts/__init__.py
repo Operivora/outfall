@@ -16,6 +16,14 @@ import importlib
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:  # keeps the names visible to mypy and to editors
+    from outfall.contracts.knowledge import (
+        IndexState,
+        KnowledgeEntry,
+        KnowledgeHistoryRecord,
+        Provenance,
+        StoreManifest,
+        Tombstone,
+    )
     from outfall.contracts.types import (
         Artifact,
         ContextItem,
@@ -45,6 +53,15 @@ if TYPE_CHECKING:  # keeps the names visible to mypy and to editors
         TeacherConfig,
         WorkerConfig,
     )
+    from outfall.contracts.worker_dataset import (
+        Qwen4DatasetKind,
+        Qwen4DatasetRow,
+        Qwen4Expect,
+        Qwen4Source,
+        Qwen4Split,
+        Qwen4Target,
+        deterministic_id,
+    )
 
 __all__ = [
     "Artifact",
@@ -57,6 +74,9 @@ __all__ = [
     "EventType",
     "FallbackRef",
     "KnowledgeConfig",
+    "KnowledgeEntry",
+    "KnowledgeHistoryRecord",
+    "IndexState",
     "LocalModelConfig",
     "PrivacyConfig",
     "PrivacyPatternConfig",
@@ -64,25 +84,64 @@ __all__ = [
     "ProviderConfig",
     "ProviderPricing",
     "ProviderQuota",
+    "Provenance",
+    "Qwen4DatasetKind",
+    "Qwen4DatasetRow",
+    "Qwen4Expect",
+    "Qwen4Source",
+    "Qwen4Split",
+    "Qwen4Target",
     "DecisionLogConfig",
     "RequestLogConfig",
     "ResponseFormat",
     "ResponseStyleConfig",
     "RouterConfig",
     "RouterEvent",
+    "StoreManifest",
     "StyleMode",
     "TaskConstraints",
     "TeacherConfig",
+    "Tombstone",
     "WorkerConfig",
+    "deterministic_id",
 ]
 
 _MODELS = "outfall.contracts.types"
+_KNOWLEDGE = "outfall.contracts.knowledge"
+_KNOWLEDGE_NAMES = frozenset(
+    {
+        "IndexState",
+        "KnowledgeEntry",
+        "KnowledgeHistoryRecord",
+        "Provenance",
+        "StoreManifest",
+        "Tombstone",
+    }
+)
+_WORKER_DATASET = "outfall.contracts.worker_dataset"
+_WORKER_DATASET_NAMES = frozenset(
+    {
+        "Qwen4DatasetKind",
+        "Qwen4DatasetRow",
+        "Qwen4Expect",
+        "Qwen4Source",
+        "Qwen4Split",
+        "Qwen4Target",
+        "deterministic_id",
+    }
+)
 
 
 def __getattr__(name: str) -> Any:
     if name not in __all__:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    value = getattr(importlib.import_module(_MODELS), name)
+    if name in _WORKER_DATASET_NAMES:
+        module = _WORKER_DATASET
+    elif name in _KNOWLEDGE_NAMES:
+        module = _KNOWLEDGE
+    else:
+        module = _MODELS
+    value = getattr(importlib.import_module(module), name)
     globals()[name] = value  # cache — the next access is a dict lookup
     return value
 

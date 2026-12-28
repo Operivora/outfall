@@ -72,6 +72,32 @@ async def test_a_missing_models_endpoint_says_so() -> None:
 
 
 @respx.mock
+async def test_a_500_body_echoing_the_key_is_redacted() -> None:
+    key = "prov-incident-KEY1234567890abcdef"
+    respx.get("https://api.example.com/v1/models").mock(
+        return_value=httpx.Response(500, text=f"upstream failed for {key}")
+    )
+    with pytest.raises(DiscoveryError) as err:
+        await list_models("openai-compat", "https://api.example.com/v1", key)
+    message = str(err.value)
+    assert "HTTP 500" in message
+    assert key not in message
+
+
+@respx.mock
+async def test_a_500_body_echoing_another_credential_is_redacted() -> None:
+    leaked = "sk-" + "B" * 24
+    respx.get("https://api.example.com/v1/models").mock(
+        return_value=httpx.Response(500, text=f"bad credential {leaked}")
+    )
+    with pytest.raises(DiscoveryError) as err:
+        await list_models("openai-compat", "https://api.example.com/v1", "sk-configured")
+    message = str(err.value)
+    assert leaked not in message
+    assert "[REDACTED:api-key]" in message
+
+
+@respx.mock
 async def test_an_unreachable_host_is_a_readable_error() -> None:
     respx.get("https://api.example.com/v1/models").mock(side_effect=httpx.ConnectError("boom"))
     with pytest.raises(DiscoveryError) as err:

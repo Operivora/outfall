@@ -11,6 +11,8 @@ import contextlib
 import time
 from typing import Any
 
+from outfall.contracts.worker_protocol import clean_local_output
+
 from .base import GenerateOptions, GenerateResult, ILocalProvider, LoadOptions, ModelStats
 
 
@@ -52,7 +54,7 @@ class LlamaCppProvider(ILocalProvider):
         def _run() -> Any:
             kwargs: dict[str, object] = {
                 "messages": messages,
-                "max_tokens": opts.max_tokens or 2048,
+                "max_tokens": opts.max_tokens if opts.max_tokens is not None else 2048,
                 "temperature": opts.temperature if opts.temperature is not None else 0.1,
                 "stop": opts.stop or [],
             }
@@ -79,7 +81,7 @@ class LlamaCppProvider(ILocalProvider):
         self._total_latency += latency_ms
         self._total_calls += 1
         return GenerateResult(
-            text=content.strip(),
+            text=clean_local_output(content),
             tokens_in=tokens_in,
             tokens_out=tokens_out,
             latency_ms=latency_ms,

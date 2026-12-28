@@ -9,7 +9,7 @@ billed, and answered about a document it never saw.
 
 The plan of record was a worker-prompt change validated against a real model,
 which is why it stayed open: that needs a GPU and cannot be eyeballed
-(`historical notes` §7b). `core/brief.py` takes the route the privacy gate already
+(`docs/history/HANDOFF.md` §7b). `core/brief.py` takes the route the privacy gate already
 took — ask in the prompt, check deterministically, repair without the model —
 and the check is decidable from text, which is what these tests exercise.
 
@@ -364,15 +364,15 @@ async def test_a_brief_with_nothing_to_attach_gets_the_worker_one_more_turn(tmp_
     assert rewrites[0].data["phrase"] == "proofread it"
 
 
-async def test_the_corrective_turn_is_bounded_to_one(tmp_path) -> None:
-    """A worker that points outward twice gets no third turn and no crossing.
+async def test_the_corrective_turns_are_bounded_to_two(tmp_path) -> None:
+    """A worker that points outward every time gets two repair turns, no more.
 
     With nothing to attach there is no deterministic repair left. The old
-    behaviour sent the brief as written; that is now refused, because a brief
-    that still points at material it did not carry is not a usable request. The
-    task stays and the user is told.
+    behaviour sent the brief as written; that is refused, because a brief that
+    still points at material it did not carry is not a usable request. After the
+    shared two-turn rebrief budget is spent, the task stays and the user is told.
     """
-    local = FakeLocal(["DELEGATE proofread it", "DELEGATE proofread it"])
+    local = FakeLocal(["DELEGATE proofread it"] * 4)
     remote = FakeRemote("claude")
     router = await Outfall.init(_cfg_path(tmp_path), RouterDeps(local=local, remotes=[remote]))
 
@@ -380,10 +380,30 @@ async def test_the_corrective_turn_is_bounded_to_one(tmp_path) -> None:
         [{"role": "user", "content": "proofread: thanks for you're order, we ship it tommorow"}]
     )
 
-    assert len(local.prompt_history) == 2
+    assert len(local.prompt_history) == 3
     assert remote.calls == []
     assert "could not be acted on" in result.text
     assert any(e.type == "crossing_skipped" for e in result.events)
+    actions = [e.data.get("action") for e in result.events if e.type == "brief_incomplete"]
+    assert actions == ["rewrite", "rewrite", "stayed"]
+
+
+async def test_handover_and_brief_rebriefs_share_the_two_turn_budget(tmp_path) -> None:
+    """A whole-task retry and an outward-pointing retry cannot buy a third turn."""
+    task = "proofread: thanks for you're order, we ship it tommorow"
+    local = FakeLocal([f"DELEGATE {task}", "DELEGATE proofread it", "DELEGATE proofread it"])
+    remote = FakeRemote("claude")
+    router = await Outfall.init(_cfg_path(tmp_path), RouterDeps(local=local, remotes=[remote]))
+
+    result = await router.chat_messages([{"role": "user", "content": task}])
+
+    assert len(local.prompt_history) == 3
+    assert remote.calls == []
+    assert "could not be acted on" in result.text
+    whole = [e for e in result.events if e.type == "crossing_skipped" and e.data.get("reason") == "whole_task"]
+    assert [e.data.get("action") for e in whole] == ["rewrite"]
+    brief = [e.data.get("action") for e in result.events if e.type == "brief_incomplete"]
+    assert brief == ["rewrite", "stayed"]
 
 
 async def test_a_corrective_turn_can_be_answered_instead_of_delegated(tmp_path) -> None:

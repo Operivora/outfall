@@ -52,6 +52,23 @@ async def test_handback_appends_the_workers_read_without_rewriting_the_answer(tm
     assert len(remote.calls) == 1
 
 
+async def test_handback_read_drops_template_tokens(tmp_path) -> None:  # noqa: ANN001
+    local = FakeLocal(
+        [
+            "DELEGATE write a haiku about testing",
+            "<|assistant|>The specialist gave a haiku about tests.</assistant>echo",
+        ]
+    )
+    remote = FakeRemote("claude", result="A remote haiku")
+    router = await Outfall.init(_config(tmp_path, handback=True), RouterDeps(local=local, remotes=[remote]))
+
+    result = await router.chat("poem please")
+
+    assert "The specialist gave a haiku about tests." in result.text
+    for marker in ("<|", "</assistant>", "echo"):
+        assert marker not in result.text
+
+
 async def test_handback_is_off_by_default(tmp_path) -> None:  # noqa: ANN001
     local = FakeLocal(["DELEGATE write a haiku about testing"])
     remote = FakeRemote("claude", result="A remote haiku")

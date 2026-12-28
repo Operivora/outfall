@@ -32,3 +32,55 @@ def test_a_profile_is_two_short_lists() -> None:
     assert profile is not None
     assert "cod" in profile.strengths
     assert set(profile.to_dict()) == {"strengths", "weaknesses"}
+
+
+SUBQ_MODELS = ("subq-savant-1.5", "subq-savant-1.4", "subq-savant-latest")
+
+
+def test_subq_savant_profiles_cover_hard_task_stems() -> None:
+    expected = (
+        "reason",
+        "plan",
+        "design",
+        "architect",
+        "migrat",
+        "refactor",
+        "debug",
+        "analys",
+        "cod",
+        "research",
+        "test",
+        "document",
+    )
+    for model in SUBQ_MODELS:
+        profile = profile_for(model)
+        assert profile is not None, model
+        for stem in expected:
+            assert stem in profile.strengths, (model, stem)
+        assert profile.weaknesses == ("latency", "cheap")
+
+
+def test_subq_orders_above_unrelated_models_for_hard_tasks() -> None:
+    task = (
+        "Debug the migration, refactor the code and design tests for the "
+        "service architecture"
+    )
+    assert score_model("subq-savant-1.5", task) > 0
+    assert score_model("unknown/model", task) == 0
+    assert rank_models(["unknown/model", "subq-savant-1.5"], task)[0] == "subq-savant-1.5"
+
+    ranked = rank_models(
+        ["cohere/north-mini-code:free", "subq-savant-1.5"],
+        "Design a migration and refactor the code for the service",
+    )
+    assert ranked[0] == "subq-savant-1.5"
+
+
+def test_subq_ties_keep_configured_order() -> None:
+    task = "Design and migrate a service"
+    configured = list(SUBQ_MODELS)
+    scores = {score_model(m, task) for m in configured}
+    assert len(scores) == 1  # identical profiles tie
+    assert rank_models(configured, task) == configured
+    reversed_order = list(reversed(configured))
+    assert rank_models(reversed_order, task) == reversed_order

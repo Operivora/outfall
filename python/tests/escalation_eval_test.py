@@ -13,6 +13,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 
 import escalation_eval  # noqa: E402
@@ -109,6 +111,7 @@ def _args(
     return args
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the fake pi harness is a POSIX .sh script")
 def test_report_counts_needed_help_precision_and_recall(tmp_path: Path) -> None:
     request_log = tmp_path / "requests.jsonl"
     crossings = tmp_path / "crossings.jsonl"

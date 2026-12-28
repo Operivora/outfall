@@ -1,15 +1,17 @@
 # Worker Modes — the two ways a task gets done
 
-**Status:** Mode 1 shipped and verified · Mode 2 shipped, including worker-authored
-delegation (§5) · Subagents not started
+**Status:** Guide shipped and verified · Delegated shipped, including worker-authored
+delegation (§5) · subagents / model-to-model collaboration not started
 
-This is the product picture. Everything else in `docs/` is detail under it.
+This page is the mechanism detail for the two shipped modes. The product
+position is summarised in `docs/WHAT-IS-OUTFALL.md` — the product is the
+company-owned model, and the outbound boundary is its foundation.
 
 ---
 
 ## 0. The one idea
 
-**The local worker is the agent. Frontier models are capability it borrows.**
+**The worker is the company's owned model. Frontier models are specialists it borrows.**
 
 Both modes obey the same rule, and it is the only invariant that matters:
 
@@ -19,7 +21,7 @@ Consequences that follow from that rule, and which we should refuse to trade awa
 
 - The external model receives a **description of the problem**, not the machine.
 - A weak or untrained worker produces a *blunter brief* — never a leak. Quality is
-  bought by better workers; safety is not bought by better workers.
+  bought by a better worker; safety is not bought by better workers.
 - The deterministic gate (`privacy/generalise.py` → `detector.py`) is the **floor
   under** that authorship, not the authorship itself. It is a guarantee, not the
   feature.
@@ -27,7 +29,8 @@ Consequences that follow from that rule, and which we should refuse to trade awa
 The last point is the one most easily lost. A product whose story is "we regex your
 prompt" is a scrubber. The scrubber is worth having and worth keeping, but it is the
 part we could have bought off-the-shelf. The worker writing the brief is the part
-that is ours.
+that is ours — and it is the foundation of the owned model, not the headline of
+the product.
 
 ---
 
@@ -69,7 +72,8 @@ directory and audit schema. 19 tests in `tests/ask_test.py`.
 
 ```
 [system] You are the teacher inside Outfall… You do NOT execute anything — you
-         return a concise instruction the worker follows locally.
+         return the complete, exact, actionable instruction the worker follows
+         locally.
 [user]   ASK envelope: {"attempt":null,"errorClass":null,
                         "goal":"how do I tune the kernel? read [file] token ZEBRAFISH9",
                         "tools":[]}
@@ -337,7 +341,7 @@ thin handover) and the wire-level tests in `tests/harness_surface_test.py`.
 ## 6. No remote model, no delegation — the worker handles everything
 
 **Delegation is only offered where it can go.** With no external provider
-configured the router is a local-first router, not a broken one, and it says so
+configured the router is worker-first, not broken, and it says so
 in three places:
 
 - **The prompt is remote-aware.** `default_worker_prompt` builds a different

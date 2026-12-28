@@ -41,11 +41,11 @@ def _cfg(tmp: Path, audit: Path, tag: str = "a") -> Path:
              "apiKey": "sk-placeholder-0000000000000000"},
         ],
         "teacher": {"targets": [{"taskPattern": ".*", "provider": "tea", "model": "m"}],
-                    "defaults": {"maxCost": 1.0, "maxIterations": 2, "timeoutSec": 30}},
+                    "defaults": {"maxIterations": 2, "timeoutSec": 30}},
         "knowledge": {"dir": str(tmp / f"knowledge-{tag}"), "topK": 3, "maxNotes": 100,
                       "stalenessDays": 30},
         "delegation": {"targets": [{"taskPattern": ".*", "provider": "front", "model": "m"}],
-                       "defaults": {"maxCost": 1.0, "maxIterations": 2, "timeoutSec": 30}},
+                       "defaults": {"maxIterations": 2, "timeoutSec": 30}},
         "privacy": {"enabled": True, "mode": "redact", "blockOnCritical": True,
                     "auditLogPath": str(audit)},
     }))

@@ -53,6 +53,31 @@ No dashboard UI in seed — the dashboard observes.
 }
 ```
 
+`maxOutputTokens` is optional and has no default cap: when absent or null,
+teacher asks are uncapped like any other frontier call (OpenAI-compatible
+providers omit `max_tokens`; Anthropic uses its required provider default
+clamped to the model max — 16384 for `claude-sonnet-4`/`claude-opus-4`/
+`claude-3-7-sonnet`, 8192 for `claude-3-5-haiku-latest`/`claude-3-5-sonnet`,
+4096 for `claude-3-opus`/`claude-3-sonnet`/`claude-3-haiku`, unknown/default
+16384; `provider.maxOutputTokens` optionally overrides that map/clamp). The ledger records the exact cap sent, and `maxOutputTokens: null`
+only when the request truly omits the field. A configured positive
+`maxOutputTokens` is explicit and sent as the cap (no retry beyond it). A
+teacher target's own `maxCost` (with provider `pricing`) converts to a token
+cap just like delegation, clamped to the provider/model maximum. A caller
+`max_tokens` from a guide/ask request (including auto-ask, relay guide and the
+consult tool) is honoured as the minimum of caller cap, `teacher.maxOutputTokens`,
+target `maxCost` conversion and the provider/model maximum; an explicit caller
+cap is explicit (no retry stretch). An empty uncapped teacher answer is
+recorded as `reasoning_only`; the target gets one bounded retry at the
+failure-recovery ceiling (8192), never above the provider/model max or a priced
+budget, unless a numeric cap is already at/above it (an Anthropic 16384 default
+is not retried down to a smaller cap). A cancelled teacher call closes the
+prepared crossing, writes one failed `remote` request-log row with
+`error="cancelled"`, and releases the quota hold.
+An unwritable privacy audit log refuses the ask with the `AUDIT_UNRECORDED`
+message/event (no provider call); auto-ask and relay-guide paths surface that
+refusal rather than a generic `NO_HANDOVER` or silence.
+
 - `targets` reuses `DelegationTarget` semantics: `taskPattern` regex matched on
   the first 500 chars, per-target `fallback` list, first match wins, default
   target = cheapest. Built by the existing `_build_chain` machinery

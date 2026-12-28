@@ -4,6 +4,7 @@
 escalation, prompts, the wire format, the ledger, the harness surface, or the
 training data path. It records the angle behind the product; the mechanism docs
 (`WORKER-MODES.md`, `ASK-SPEC.md`, `HARNESS-INTEGRATION.md`) record the mechanism.
+Product position and plan: `docs/WHAT-IS-OUTFALL.md`.
 
 The *how* is deliberately not final. The *why* is.
 
@@ -13,9 +14,13 @@ The *how* is deliberately not final. The *why* is.
 
 **Own your intelligence, your data, and your model.**
 
-The worker is a **reflection of the user**. It starts generic and becomes *theirs*
-through use. The frontier model is **borrowed capability** — never the owner of the
-user's context, and never the thing that accumulates the user's edge.
+Outfall lets a company own the model trained on its own operations. The worker
+is the company's model: it runs on company hardware or a controlled host,
+answers and works locally first, learns from reviewed company work through
+training shifts the company schedules, and borrows frontier capability only as
+a specialist through a deterministic gate and prepared crossing ledger. The
+frontier is a supplier, not the home of the company's intelligence. The outbound
+boundary is the foundation beneath that position, not the headline.
 
 Everything else in this repository is downstream of that sentence.
 
@@ -122,7 +127,7 @@ trade is **written down here**, with the reason.
 | **P2** | Awareness of complexity: the worker can *consciously* judge "this is beyond me" before failing | needs a signal, not a loop | **prose shipped** (declared move); relay turns use the observed failure; a relay declaration is next |
 | **P3** | Escalation policy: help vs delegate vs answer, chosen from that judgement | depends on P2 | **v1 shipped** in `core/escalation.py` |
 | **P4** | Decision record: every escalation/answer decision is logged with provenance and confidence | depends on P2/P3; feeds the flywheel | **shipped** — shadow, per turn, with declared/inferred/outcome/provenance |
-| **P5** | Lessons store: curated, per-user, feeds fine-tune; not everything | depends on P4 | **not started** |
+| **P5** | Lessons store: curated, per-user, feeds fine-tune; not everything | depends on P4 | **0.4.0 local Knowledge Box** (store, capture filter, review, retrieval; [`KNOWLEDGE-BOX.md`](KNOWLEDGE-BOX.md)); adapters 0.5.0 |
 | **P6** | Frontier ceiling inside a loop: best frontier output without leaking the machine | depends on P3; the invariant decision | **not started** |
 | **P7** | Worker portability: swap the model (local / enterprise / remote) with no product change | independent | **partially shipped** (`provider` + `modelPath`) |
 | **P8** | Product surface: Outfall exposes an API key (self-hosted now, possibly hosted later, multi-tenant) | independent, but constrains P5's storage model | **exists as a gateway token** |
@@ -186,6 +191,11 @@ later without touching the wire format.
 
 ### D5 — The worker host is Ollama; llama.cpp is the legacy path
 
+**Partially superseded by D6:** vLLM is managed engine rank 1 (server / cloud
+GPU box), llama.cpp rank 2 (laptop / local machine); Ollama remains
+`outfall init`'s zero-install compatibility host. The rationale below is kept
+as the provenance for the protocol decision.
+
 **Measured, not argued.** llama.cpp's completion host renders Outfall's own wire
 format (`<|tool_call|>[…]`), which no stock model was trained on. Qwen2.5 produced
 a malformed call and then fabricated a user turn; phi4-mini answered prose. Ollama
@@ -244,3 +254,5 @@ arrangement that actually relays.
   the mechanism by which a worker borrows instruction *consciously*.
 - `FINE-TUNE-RULES.md` — what a training row may be. This lens says P4/P5 produce
   the candidates.
+- The code and tests — the current measured state. This lens does not override
+  a number; it says which numbers are worth taking next.

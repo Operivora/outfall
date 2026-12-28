@@ -10,12 +10,21 @@ from __future__ import annotations
 import time
 from typing import Literal
 
+from outfall.contracts.worker_protocol import clean_local_output
+from outfall.providers.health import redact_error_text
 from outfall.providers.remote.base import (
     IRemoteProvider,
     ProviderCallOptions,
 )
 
-from .base import GenerateOptions, GenerateResult, ILocalProvider, LoadOptions, ModelStats
+from .base import (
+    FilteredTokenCallback,
+    GenerateOptions,
+    GenerateResult,
+    ILocalProvider,
+    LoadOptions,
+    ModelStats,
+)
 
 #: The window assumed for a hosted endpoint that says nothing about its own.
 DEFAULT_CONTEXT_MAX = 8192
@@ -61,7 +70,7 @@ class RemoteWorkerProvider(ILocalProvider):
         try:
             self._probe_error = await probe()
         except Exception as err:  # noqa: BLE001 - any failure is "unreachable"
-            self._probe_error = str(err) or type(err).__name__
+            self._probe_error = redact_error_text(str(err) or type(err).__name__)
 
     async def load(self, model_path: str, options: LoadOptions | None = None) -> None:
         if options and options.n_ctx:
@@ -79,6 +88,15 @@ class RemoteWorkerProvider(ILocalProvider):
         if not self._loaded:
             raise RuntimeError("Model not loaded")
         opts = options or GenerateOptions()
+        # Local worker text can carry template end tokens and control tags
+        # (measured: llama.cpp left `</|assistant|>` / `</response>`,
+        # `</assistant>`, `<|task_end|>`, `<|deploy|>`, `</think>`). Strip them
+        # from content only, cutting at the first terminal turn marker;
+        # tool_calls stay exactly as the host parsed them, and frontier
+        # providers are never touched by this path.
+        stream_filter = (
+            FilteredTokenCallback(opts.on_token) if opts.on_token is not None else None
+        )
         res = await self._remote.call(
             self.model_id,
             messages,
@@ -89,19 +107,21 @@ class RemoteWorkerProvider(ILocalProvider):
                 top_k=opts.top_k,
                 stop=opts.stop,
                 seed=opts.seed,
-                stream=opts.on_token is not None,
-                on_token=opts.on_token,
+                stream=stream_filter is not None,
+                on_token=stream_filter.feed if stream_filter is not None else None,
                 tools=opts.tools,
                 tool_choice=opts.tool_choice,
                 parallel_tool_calls=opts.parallel_tool_calls,
                 reasoning_effort=self._reasoning_effort,
             ),
         )
+        if stream_filter is not None:
+            await stream_filter.flush()
         self._total_tokens += res.tokens_out
         self._total_latency += res.latency_ms
         self._total_calls += 1
         return GenerateResult(
-            text=res.content,
+            text=clean_local_output(res.content),
             tokens_in=res.tokens_in,
             tokens_out=res.tokens_out,
             latency_ms=res.latency_ms,

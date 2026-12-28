@@ -16,6 +16,14 @@ What the grammar constrains, and why each one maps to a measured rate:
 * **`name` is a literal alternation of the tools actually offered.** A call for
   a tool nobody offered becomes unreachable instead of merely being rejected
   later — that is `six_tool_call%`, the right tool out of six.
+* **A call cannot open with a name-prefixed pseudo-call either.** A model that
+  wants to write a call as ``write {"path": …}`` is held to the real call
+  shapes: the bare array, or the whole-reply prefixed wrapper
+  ``write {"name": "write", "arguments": {…}}`` the parser accepts (measured on
+  granite-4.0-1b at `tool_choice: auto`). The prose branch may not begin with an
+  offered tool name followed by ``{`` or ``(``, so the pseudo-call that stalled
+  harness loops is unreachable while ordinary prose that starts with a tool name
+  ("write is a tool …") remains expressible.
 * **Argument *keys* come from that tool's own schema**, correlated with the
   name rather than pooled across tools. The worker used to guess key names when
   it did not know them; now an invented key cannot be emitted. That is the
@@ -62,6 +70,8 @@ model sees cannot describe different tools.
 
 from __future__ import annotations
 
+import json
+import re
 from typing import Any
 
 from outfall.contracts.worker_protocol import bare_definitions
@@ -98,6 +108,104 @@ def gbnf_literal(text: str) -> str:
     out = text.replace("\\", "\\\\").replace('"', '\\"')
     out = out.replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
     return f'"{out}"'
+
+
+def _json_string_literal(value: str) -> str:
+    """A Python string as a GBNF literal for its JSON-encoded UTF-8 text.
+
+    Tool names and argument keys are emitted inside JSON strings on the wire,
+    so quotes, backslashes and control characters must appear JSON-escaped in
+    the grammar's literal too — otherwise the grammar rejects the exact call
+    `parse_worker_reply` accepts.
+    """
+    return gbnf_literal(json.dumps(value, ensure_ascii=False))
+
+
+_PREFIXABLE_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.:-]*$")
+
+
+def _class_escape(chars: str) -> str:
+    """Characters as the inside of a GBNF ``[...]`` class, escaped and deduped."""
+    out: list[str] = []
+    for ch in dict.fromkeys(chars):
+        if ch in "\\]^-":
+            out.append("\\" + ch)
+        elif ch == "\n":
+            out.append("\\n")
+        elif ch == "\r":
+            out.append("\\r")
+        elif ch == "\t":
+            out.append("\\t")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def _name_variants(name: str) -> list[str]:
+    """The tool name with its first letter in either case, deduped.
+
+    Small models capitalise the name they prefix ("Write{…}"); the canonical
+    name inside the call object is unchanged, so this is the same call.
+    """
+    if not name:
+        return []
+    lower = name[:1].lower() + name[1:]
+    upper = name[:1].upper() + name[1:]
+    return list(dict.fromkeys([name, lower, upper]))
+
+
+def _prose_guard_rules(names: list[str]) -> tuple[str, list[str]]:
+    """GBNF rules for prose that cannot begin with ``<tool name> {``.
+
+    Measured failure (granite-4.0-1b, `tool_choice: auto`): the model answered
+    with a pseudo-call starting with the tool name — ``write({"path": …})`` or
+    ``write {"name": …}`` — instead of entering the call branch. The call branch
+    is opened by ``[`` (or, now, a valid prefixed call), so a reply beginning
+    with a tool name followed by a brace is the prose branch stealing a call.
+    This is a trie over the offered names: matching a name is fine ("write is a
+    tool"), whitespace after it is fine, or ending right there is fine; only
+    ``{`` or ``(`` after the name (with optional whitespace) is unreachable.
+    """
+    root: dict[str, Any] = {"terminal": False, "children": {}}
+    for tool_name in names:
+        node = root
+        for ch in tool_name:
+            node = node["children"].setdefault(ch, {"terminal": False, "children": {}})
+        node["terminal"] = True
+    rules: list[str] = []
+
+    def emit(node: dict[str, Any], *, is_root: bool) -> str:
+        index = len(rules)
+        rules.append("")  # filled after the children so ids are stable
+        rule_name = f"prose-{index}"
+        children: dict[str, dict[str, Any]] = node["children"]
+        alts: list[str] = []
+        for ch, child in children.items():
+            alts.append(f"{gbnf_literal(ch)} {emit(child, is_root=False)}")
+        if node["terminal"]:
+            # After a complete tool name: optional whitespace, then end or a
+            # character that is not `{` / `(`. A brace here is the pseudo-call.
+            excl = _class_escape("( {" + " \t\n\r")
+            alts.append(f"ws ( [^{excl}] prose-tail )?")
+        else:
+            excluded = "".join(children)
+            if is_root:
+                # The original rule: prose may not begin with a call opener,
+                # and it is never empty — an empty grammar would make EOS a
+                # valid first token and the model would stop its turn at once.
+                excluded += CALL_OPENERS + " \t\n\r"
+                alts.append(f"[^{_class_escape(excluded)}] prose-tail")
+            elif children:
+                # A deeper prefix may end there ("wri"), so the divergence is
+                # optional; only the root must consume a character.
+                alts.append(f"( [^{_class_escape(excluded)}] prose-tail )?")
+            else:  # pragma: no cover - a trie node always has children
+                alts.append("prose-tail")
+        rules[index] = f"{rule_name} ::= " + " | ".join(alts)
+        return rule_name
+
+    root_id = emit(root, is_root=True)
+    return root_id, rules
 
 
 def _property_names(parameters: Any) -> list[str] | None:
@@ -147,10 +255,10 @@ def tool_call_grammar(
     if not definitions:
         return None
 
-    call_rule = (
-        'tool-call ::= "[" ws call ws "]" ws'
+    array_rule = (
+        '"[" ws call ws "]" ws'
         if max_calls == 1
-        else 'tool-call ::= "[" ws call ( ws "," ws call )* ws "]" ws'
+        else '"[" ws call ( ws "," ws call )* ws "]" ws'
     )
     root = "root ::= ws tool-call" if require_call else "root ::= ws ( tool-call | prose )"
     lines: list[str] = [
@@ -159,20 +267,51 @@ def tool_call_grammar(
         "",
         root,
         "",
-        # A bare JSON array: the target `build.py` trains for every tool_call
-        # row, and what the parser sees even when the model emits the tags.
-        call_rule,
-        "",
-        "call ::= " + " | ".join(f"call-{i}" for i in range(len(definitions))),
-        "",
     ]
-
+    prefixed: list[str] = []
+    prefixed_rules: list[str] = []
     for i, definition in enumerate(definitions):
-        name_literal = gbnf_literal(f'"{definition["name"]}"')
-        lines.append(
-            f"call-{i} ::= \"{{\" ws {gbnf_literal('"name"')} ws \":\" ws {name_literal} "
-            f"ws \",\" ws {gbnf_literal('"arguments"')} ws \":\" ws args-{i} ws \"}}\""
+        name_text = definition["name"]
+        name_literal = _json_string_literal(name_text)
+        wrapper = (
+            f"\"{{\" ws {_json_string_literal('name')} ws \":\" ws {name_literal} "
+            f"ws \",\" ws {_json_string_literal('arguments')} ws \":\" ws args-{i} ws \"}}\""
         )
+        lines.append(f"call-{i} ::= {wrapper}")
+        # `write {"name": "write", "arguments": {…}}`: the name is repeated, so
+        # the turn is unambiguous; the parser accepts this whole-reply form. A
+        # leading capital ("Write{…}") is the same call and is admitted here.
+        prefixable = [
+            variant
+            for variant in _name_variants(name_text)
+            if _PREFIXABLE_NAME_RE.match(variant)
+        ]
+        for v, variant in enumerate(prefixable):
+            prefixed.append(f"prefixed-{i}-{v}")
+            prefixed.append(f"prefixed-p-{i}-{v}")
+            prefixed_rules.append(
+                f"prefixed-{i}-{v} ::= {gbnf_literal(variant)} ws {wrapper} ws"
+            )
+            prefixed_rules.append(
+                f"prefixed-p-{i}-{v} ::= {gbnf_literal(variant)} ws \"(\" ws {wrapper} ws \")\" ws"
+            )
+
+    # A call opened by `[` (the dataset target), a single canonical object,
+    # a fenced block around either (how small models often answer JSON), or
+    # the tool's own name repeated before the canonical object (the measured
+    # granite-4.0-1b shape).
+    lines.append(
+        "tool-call ::= " + " | ".join(["array-call", "object-call", "fenced-call", *prefixed])
+    )
+    lines.append(f"array-call ::= {array_rule}")
+    lines.append("object-call ::= call ws")
+    lines.append(
+        'fenced-call ::= "```" [A-Za-z0-9_-]* ws ( array-call | object-call ) ws "```" ws'
+    )
+    lines.extend(prefixed_rules)
+    lines.append("")
+    lines.append("call ::= " + " | ".join(f"call-{i}" for i in range(len(definitions))))
+    lines.append("")
 
     lines.append("")
     for i, definition in enumerate(definitions):
@@ -189,18 +328,21 @@ def tool_call_grammar(
             continue
         lines.append(f'args-{i} ::= "{{" ws ( kv-{i} ( ws "," ws kv-{i} )* ws )? "}}"')
         lines.append(f"kv-{i} ::= key-{i} ws \":\" ws value")
-        lines.append(f"key-{i} ::= " + " | ".join(gbnf_literal(f'"{k}"') for k in keys))
+        lines.append(f"key-{i} ::= " + " | ".join(_json_string_literal(k) for k in keys))
 
     if require_call:
         lines += ["", _JSON_RULES.strip(), ""]
         return "\n".join(lines)
 
-    # Prose: anything that does not open a call form. The first character is
-    # what makes the branches exclusive; after that everything is allowed.
+    # Prose: anything that does not open a call form. The guard trie excludes
+    # a leading call opener and a leading `<tool name> {` pseudo-call; after
+    # that everything is allowed.
+    guard_names = [variant for d in definitions for variant in _name_variants(d["name"])]
+    guard_root, guard_rules = _prose_guard_rules(guard_names)
     lines += [
         "",
-        "prose ::= prose-head prose-tail",
-        f"prose-head ::= [^{CALL_OPENERS} \\t\\n\\r]",
+        f"prose ::= {guard_root}",
+        *guard_rules,
         "prose-tail ::= [^\\x00]*",
         _JSON_RULES.strip(),
         "",

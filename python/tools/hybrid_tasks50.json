@@ -1,0 +1,1242 @@
+[
+  {
+    "id": "P01",
+    "category": "professional-writing",
+    "difficulty": "easy",
+    "prompt": "Draft a short email to a client apologizing for a missed delivery deadline and explaining the new delivery date.",
+    "checks": {
+      "min_words": 70,
+      "must_match": [
+        [
+          "apolog|sorry|regret"
+        ],
+        [
+          "delivery|ship|arrive"
+        ],
+        [
+          "new date|reschedul|by (monday|tuesday|wednesday|thursday|friday|next)"
+        ]
+      ],
+      "must_not": []
+    }
+  },
+  {
+    "id": "P02",
+    "category": "professional-writing",
+    "difficulty": "medium",
+    "prompt": "Rewrite this performance feedback so it is specific, fair, and actionable: 'You are sometimes slow and careless.'",
+    "checks": {
+      "min_words": 60,
+      "must_match": [
+        [
+          "specific|example|observ"
+        ],
+        [
+          "action|next step|support|coach"
+        ],
+        [
+          "deadline|quality|review|check"
+        ]
+      ],
+      "must_not": [
+        "you are careless"
+      ]
+    }
+  },
+  {
+    "id": "P03",
+    "category": "professional-writing",
+    "difficulty": "medium",
+    "prompt": "Write a short press release announcing that a community library is opening a new branch on March 12 with a children's reading room and extended weekend hours.",
+    "checks": {
+      "min_words": 100,
+      "must_match": [
+        [
+          "library"
+        ],
+        [
+          "March 12"
+        ],
+        [
+          "opening|open"
+        ],
+        [
+          "reading room|children"
+        ],
+        [
+          "weekend|Saturday|Sunday"
+        ]
+      ],
+      "must_not": []
+    }
+  },
+  {
+    "id": "P04",
+    "category": "professional-writing",
+    "difficulty": "medium",
+    "prompt": "Write a two-sentence summary of the following: On Tuesday the city council approved the new library budget. Construction will start in March. The Oak Street branch should open next fall. Residents have asked for more evening hours, which the budget also funds.",
+    "checks": {
+      "min_words": 30,
+      "max_words": 80,
+      "must_match": [
+        [
+          "library budget|budget"
+        ],
+        [
+          "Oak Street|branch"
+        ],
+        [
+          "fall|autumn"
+        ],
+        [
+          "evening hours|evening|hours"
+        ]
+      ],
+      "must_not": []
+    }
+  },
+  {
+    "id": "P05",
+    "category": "professional-writing",
+    "difficulty": "medium",
+    "prompt": "Write a polite reply to a customer who says their order arrived damaged and they need a replacement before their daughter's birthday this weekend.",
+    "checks": {
+      "min_words": 70,
+      "must_match": [
+        [
+          "sorry|apolog"
+        ],
+        [
+          "replacement|replace"
+        ],
+        [
+          "weekend|birthday|expedite|fast"
+        ],
+        [
+          "confirm|order|address"
+        ]
+      ],
+      "must_not": [
+        "not our fault"
+      ]
+    }
+  },
+  {
+    "id": "P06",
+    "category": "professional-writing",
+    "difficulty": "medium",
+    "prompt": "Turn these notes into a one-page executive project update: pilot delayed two weeks because the vendor API changed; 7 of 10 stores are ready; spending is 4% over budget; the team needs a decision on the launch date.",
+    "checks": {
+      "min_words": 90,
+      "must_match": [
+        [
+          "two weeks|2 weeks"
+        ],
+        [
+          "7 of 10|7/10|seven of ten"
+        ],
+        [
+          "4%"
+        ],
+        [
+          "decision|decide"
+        ],
+        [
+          "launch"
+        ]
+      ],
+      "must_not": []
+    }
+  },
+  {
+    "id": "P07",
+    "category": "business-operations",
+    "difficulty": "medium",
+    "prompt": "A 12-person landscaping company gets 70% of its revenue from three clients and loses money on one of them. Recommend a practical plan to reduce client concentration risk over the next 6 months.",
+    "checks": {
+      "min_words": 150,
+      "must_match": [
+        [
+          "concentration|diversif|risk"
+        ],
+        [
+          "client"
+        ],
+        [
+          "6 month|six month|six-month"
+        ],
+        [
+          "pipeline|sales|lead|new business"
+        ]
+      ],
+      "must_not": []
+    }
+  },
+  {
+    "id": "P08",
+    "category": "business-operations",
+    "difficulty": "easy",
+    "prompt": "Design an employee onboarding checklist for a 25-person startup. Cover the first day, first week, and first month.",
+    "checks": {
+      "min_words": 140,
+      "must_match": [
+        [
+          "first day"
+        ],
+        [
+          "first week"
+        ],
+        [
+          "first month"
+        ],
+        [
+          "manager|buddy|team"
+        ]
+      ],
+      "must_not": []
+    }
+  },
+  {
+    "id": "P09",
+    "category": "business-operations",
+    "difficulty": "hard",
+    "prompt": "A warehouse handles 8,000 orders per day and 2% of picks are wrong. Propose a root-cause analysis plan and three corrective actions with metrics.",
+    "checks": {
+      "min_words": 150,
+      "must_match": [
+        [
+          "root cause|root-cause"
+        ],
+        [
+          "metric|KPI|measure"
+        ],
+        [
+          "2%"
+        ],
+        [
+          "action"
+        ],
+        [
+          "pick|wrong|error"
+        ]
+      ],
+      "must_not": []
+    }
+  },
+  {
+    "id": "P10",
+    "category": "business-operations",
+    "difficulty": "hard",
+    "prompt": "Create a decision memo choosing between two suppliers for a fast-growing ecommerce brand. Supplier A is 10% cheaper but has an 8-week lead time. Supplier B is 10% more expensive with a 4-week lead time and a better quality record. Make a recommendation.",
+    "checks": {
+      "min_words": 140,
+      "must_match": [
+        [
+          "Supplier A|A is"
+        ],
+        [
+          "Supplier B|B is"
+        ],
+        [
+          "recommend"
+        ],
+        [
+          "lead time"
+        ],
+        [
+          "quality"
+        ]
+      ],
+      "must_not": []
+    }
+  },
+  {
+    "id": "P11",
+    "category": "business-operations",
+    "difficulty": "hard",
+    "prompt": "Plan a 90-day turnaround for a small restaurant with declining lunch sales, rising food waste, and unhappy online reviews.",
+    "checks": {
+      "min_words": 150,
+      "must_match": [
+        [
+          "90-day|90 day|ninety"
+        ],
+        [
+          "waste"
+        ],
+        [
+          "review"
+        ],
+        [
+          "metric|measure|track"
+        ],
+        [
+          "lunch"
+        ]
+      ],
+      "must_not": []
+    }
+  },
+  {
+    "id": "P12",
+    "category": "business-operations",
+    "difficulty": "hard",
+    "prompt": "Estimate the support headcount needed for 40,000 tickets per month, average handle time 12 minutes, 21 working days per month, 8-hour shifts, and 80% target utilization. Show the calculation and state the approximate headcount.",
+    "checks": {
+      "min_words": 80,
+      "must_match": [
+        [
+          "40,000|40000"
+        ],
+        [
+          "12"
+        ],
+        [
+          "21"
+        ],
+        [
+          "8"
+        ],
+        [
+          "60|59|62|about 60|approximately 60"
+        ]
+      ],
+      "must_not": []
+    }
+  },
+  {
+    "id": "P13",
+    "category": "finance-quant",
+    "difficulty": "medium",
+    "prompt": "A small company has monthly revenue $120,000, COGS $54,000, rent $18,000, payroll $36,000, marketing $9,000, and other costs $6,000. Calculate gross margin, net profit (or loss), and suggest two cost actions.",
+    "checks": {
+      "min_words": 100,
+      "must_match": [
+        [
+          "gross margin"
+        ],
+        [
+          "55%|55"
+        ],
+        [
+          "loss|negative|-$3|\\$-3|\\-3,000|-3,000"
+        ],
+        [
+          "marketing|rent|payroll|COGS"
+        ]
+      ],
+      "must_not": []
+    }
+  },
+  {
+    "id": "P14",
+    "category": "finance-quant",
+    "difficulty": "hard",
+    "prompt": "A loan of $18,000 at 9% annual interest is repaid over 36 equal monthly payments. Estimate the monthly payment and total interest using standard amortization.",
+    "checks": {
+      "min_words": 60,
+      "must_match": [
+        [
+          "\\$?572|572\\.|573"
+        ],
+        [
+          "36"
+        ],
+        [
+          "interest"
+        ],
+        [
+          "2,6|2600|2,599|2599"
+        ]
+      ],
+      "must_not": []
+    }
+  },
+  {
+    "id": "P15",
+    "category": "finance-quant",
+    "difficulty": "hard",
+    "prompt": "Break-even analysis: selling price is $45, variable cost is $27, and fixed costs are $180,000 per year. Find the break-even units and revenue, and how many units are needed for a $90,000 profit.",
+    "checks": {
+      "min_words": 60,
+      "must_match": [
+        [
+          "10,000|10000"
+        ],
+        [
+          "450,000|450k|\\$450"
+        ],
+        [
+          "15,000|15000"
+        ]
+      ],
+      "must_not": []
+    }
+  },
+  {
+    "id": "P16",
+    "category": "finance-quant",
+    "difficulty": "hard",
+    "prompt": "A SaaS company starts with 1,200 customers paying $49/month, 3% monthly churn, and 45 new customers per month. Calculate the net monthly customer change and whether the customer base is growing.",
+    "checks": {
+      "min_words": 60,
+      "must_match": [
+        [
+          "36"
+        ],
+        [
+          "45"
+        ],
+        [
+          "9"
+        ],
+        [
+          "grow|increase|decline|shrink"
+        ]
+      ],
+      "must_not": []
+    }
+  },
+  {
+    "id": "P17",
+    "category": "finance-quant",
+    "difficulty": "hard",
+    "prompt": "Compare two mortgage offers on a $300,000 loan: Option A is 6.25% for 30 years; Option B is 6.75% for 25 years. Calculate the monthly principal and interest payment for each and state which has lower total interest.",
+    "checks": {
+      "min_words": 70,
+      "must_match": [
+        [
+          "1,847|1847"
+        ],
+        [
+          "2,072|2072|2,073|2073"
+        ],
+        [
+          "interest"
+        ],
+        [
+          "Option A|A has|A is"
+        ]
+      ],
+      "must_not": []
+    }
+  },
+  {
+    "id": "P18",
+    "category": "finance-quant",
+    "difficulty": "medium",
+    "prompt": "You have $10,000 for 5 years. Option A pays 4.5% simple interest per year. Option B pays 4% compounded annually. Which option earns more and by how much?",
+    "checks": {
+      "min_words": 60,
+      "must_match": [
+        [
+          "simple"
+        ],
+        [
+          "compound"
+        ],
+        [
+          "2,250|2250"
+        ],
+        [
+          "2,166|2166|2,167|2167"
+        ],
+        [
+          "83|84"
+        ]
+      ],
+      "must_not": []
+    }
+  },
+  {
+    "id": "P19",
+    "category": "hr-management",
+    "difficulty": "medium",
+    "prompt": "Create a structured interview guide for hiring a customer success manager at a 30-person B2B software company. Include six questions mapped to competencies and a simple scoring rubric.",
+    "checks": {
+      "min_words": 160,
+      "must_match": [
+        [
+          "competenc"
+        ],
+        [
+          "rubric|score|scoring"
+        ],
+        [
+          "question"
+        ],
+        [
+          "customer"
+        ]
+      ],
+      "must_not": []
+    }
+  },
+  {
+    "id": "P20",
+    "category": "hr-management",
+    "difficulty": "medium",
+    "prompt": "A high performer on your team has been consistently late and disengaged since a peer was promoted instead of them. Draft a plan for a respectful performance conversation and next steps.",
+    "checks": {
+      "min_words": 130,
+      "must_match": [
+        [
+          "conversation|discuss|talk"
+        ],
+        [
+          "feedback|listen"
+        ],
+        [
+          "expectation|goal"
+        ],
+        [
+          "follow-up|follow up|check-in"
+        ]
+      ],
+      "must_not": []
+    }
+  },
+  {
+    "id": "P21",
+    "category": "hr-management",
+    "difficulty": "medium",
+    "prompt": "Design a 30-60-90 day plan for a new Head of Sales at a small SaaS company with a team of five and $2M ARR.",
+    "checks": {
+      "min_words": 140,
+      "must_match": [
+        [
+          "30"
+        ],
+        [
+          "60"
+        ],
+        [
+          "90"
+        ],
+        [
+          "ARR|pipeline|revenue"
+        ],
+        [
+          "team"
+        ]
+      ],
+      "must_not": []
+    }
+  },
+  {
+    "id": "P22",
+    "category": "hr-management",
+    "difficulty": "medium",
+    "prompt": "Write a fair remote-work policy for a 40-person company, covering eligibility, schedule expectations, equipment, and performance evaluation.",
+    "checks": {
+      "min_words": 140,
+      "must_match": [
+        [
+          "eligib"
+        ],
+        [
+          "schedule"
+        ],
+        [
+          "equipment"
+        ],
+        [
+          "performance"
+        ]
+      ],
+      "must_not": []
+    }
+  },
+  {
+    "id": "P23",
+    "category": "hr-management",
+    "difficulty": "medium",
+    "prompt": "Create a simple compensation banding approach for a 15-person startup covering junior engineer, senior engineer, engineering manager, and operations lead roles.",
+    "checks": {
+      "min_words": 120,
+      "must_match": [
+        [
+          "junior"
+        ],
+        [
+          "senior"
+        ],
+        [
+          "manager"
+        ],
+        [
+          "band|range|level"
+        ]
+      ],
+      "must_not": []
+    }
+  },
+  {
+    "id": "P24",
+    "category": "education-training",
+    "difficulty": "medium",
+    "prompt": "Design a 45-minute lesson for beginners on how to read a paycheck. Include learning objectives, materials, three activities, and five check-for-understanding questions.",
+    "checks": {
+      "min_words": 160,
+      "must_match": [
+        [
+          "objective"
+        ],
+        [
+          "material|activity"
+        ],
+        [
+          "question"
+        ],
+        [
+          "45"
+        ],
+        [
+          "paycheck|pay stub|paystub"
+        ]
+      ],
+      "must_not": []
+    }
+  },
+  {
+    "id": "P25",
+    "category": "education-training",
+    "difficulty": "medium",
+    "prompt": "Create a one-page training handout for new cafe staff on handling an angry customer. Include a five-step response, three phrases to use, and two phrases to avoid.",
+    "checks": {
+      "min_words": 130,
+      "must_match": [
+        [
+          "five-step|5-step|step"
+        ],
+        [
+          "phrase"
+        ],
+        [
+          "avoid"
+        ],
+        [
+          "angry|upset|customer"
+        ]
+      ],
+      "must_not": []
+    }
+  },
+  {
+    "id": "P26",
+    "category": "education-training",
+    "difficulty": "medium",
+    "prompt": "Design a two-hour workshop for parents on setting healthy screen-time rules for children aged 8 to 12. Include an agenda, activities, and a take-home checklist.",
+    "checks": {
+      "min_words": 160,
+      "must_match": [
+        [
+          "agenda"
+        ],
+        [
+          "activity|activities"
+        ],
+        [
+          "checklist"
+        ],
+        [
+          "screen"
+        ],
+        [
+          "8|12"
+        ]
+      ],
+      "must_not": []
+    }
+  },
+  {
+    "id": "P27",
+    "category": "education-training",
+    "difficulty": "medium",
+    "prompt": "Write a knowledge-check quiz with eight multiple-choice questions and an answer key for a basic food safety training session.",
+    "checks": {
+      "min_words": 160,
+      "must_match": [
+        [
+          "food safety"
+        ],
+        [
+          "answer"
+        ],
+        [
+          "question"
+        ],
+        [
+          "8|eight"
+        ]
+      ],
+      "must_not": []
+    }
+  },
+  {
+    "id": "P28",
+    "category": "education-training",
+    "difficulty": "medium",
+    "prompt": "Create a simple lesson plan to teach a new warehouse worker how to safely lift boxes and use a pallet jack.",
+    "checks": {
+      "min_words": 130,
+      "must_match": [
+        [
+          "lift"
+        ],
+        [
+          "pallet jack"
+        ],
+        [
+          "safety|safe"
+        ],
+        [
+          "practice|demonstrat|observe"
+        ]
+      ],
+      "must_not": []
+    }
+  },
+  {
+    "id": "P29",
+    "category": "customer-support",
+    "difficulty": "medium",
+    "prompt": "Write a response to a customer who is angry that a subscription renewed without warning and demands a refund.",
+    "checks": {
+      "min_words": 80,
+      "must_match": [
+        [
+          "refund"
+        ],
+        [
+          "renew"
+        ],
+        [
+          "sorry|apolog"
+        ],
+        [
+          "next step|process|confirm|review"
+        ]
+      ],
+      "must_not": []
+    }
+  },
+  {
+    "id": "P30",
+    "category": "customer-support",
+    "difficulty": "medium",
+    "prompt": "Create a five-step escalation playbook for support agents when a customer threatens to post a negative public review.",
+    "checks": {
+      "min_words": 110,
+      "must_match": [
+        [
+          "escalat"
+        ],
+        [
+          "public|review"
+        ],
+        [
+          "manager|team"
+        ],
+        [
+          "resolution|solution|resolve"
+        ]
+      ],
+      "must_not": []
+    }
+  },
+  {
+    "id": "P31",
+    "category": "customer-support",
+    "difficulty": "easy",
+    "prompt": "Draft a help-center article explaining how to update billing information for a SaaS account without using technical jargon.",
+    "checks": {
+      "min_words": 100,
+      "must_match": [
+        [
+          "billing"
+        ],
+        [
+          "update"
+        ],
+        [
+          "step"
+        ],
+        [
+          "card|payment|invoice"
+        ]
+      ],
+      "must_not": []
+    }
+  },
+  {
+    "id": "P32",
+    "category": "customer-support",
+    "difficulty": "medium",
+    "prompt": "A customer reports their package shows delivered but never arrived. Write a reply that apologizes, explains the investigation, and sets a concrete next update time.",
+    "checks": {
+      "min_words": 80,
+      "must_match": [
+        [
+          "delivered"
+        ],
+        [
+          "sorry|apolog"
+        ],
+        [
+          "investigat|check|review"
+        ],
+        [
+          "24|48|hour|day|update"
+        ]
+      ],
+      "must_not": []
+    }
+  },
+  {
+    "id": "P33",
+    "category": "customer-support",
+    "difficulty": "medium",
+    "prompt": "Create a short survey with five questions to measure customer satisfaction after a support ticket is resolved, including one open-ended question.",
+    "checks": {
+      "min_words": 80,
+      "must_match": [
+        [
+          "satisfaction|satisfied"
+        ],
+        [
+          "open-ended|open ended"
+        ],
+        [
+          "5|five"
+        ],
+        [
+          "question"
+        ]
+      ],
+      "must_not": []
+    }
+  },
+  {
+    "id": "P34",
+    "category": "marketing-sales",
+    "difficulty": "medium",
+    "prompt": "Write a launch email for a new budget-planning app for young professionals. Include a subject line, three benefit-led bullets, and a clear call to action.",
+    "checks": {
+      "min_words": 90,
+      "must_match": [
+        [
+          "subject"
+        ],
+        [
+          "benefit|bullet|✓|\\*|\\-"
+        ],
+        [
+          "call to action|sign up|start|try"
+        ],
+        [
+          "app|budget"
+        ]
+      ],
+      "must_not": []
+    }
+  },
+  {
+    "id": "P35",
+    "category": "marketing-sales",
+    "difficulty": "hard",
+    "prompt": "Create a one-page go-to-market plan for a premium dog-walking subscription in Austin, Texas. Include target customer, pricing, how to get the first 10 customers, and a $2,000 monthly budget split.",
+    "checks": {
+      "min_words": 180,
+      "must_match": [
+        [
+          "Austin"
+        ],
+        [
+          "target"
+        ],
+        [
+          "pricing|price"
+        ],
+        [
+          "2,000|2000"
+        ],
+        [
+          "first 10|first ten"
+        ]
+      ],
+      "must_not": []
+    }
+  },
+  {
+    "id": "P36",
+    "category": "marketing-sales",
+    "difficulty": "medium",
+    "prompt": "Write three LinkedIn posts for a consulting firm about why small companies should document their processes. Each should be under 100 words and end with a question.",
+    "checks": {
+      "min_words": 120,
+      "must_match": [
+        [
+          "process"
+        ],
+        [
+          "question|\\?"
+        ],
+        [
+          "document"
+        ]
+      ],
+      "must_not": []
+    }
+  },
+  {
+    "id": "P37",
+    "category": "marketing-sales",
+    "difficulty": "medium",
+    "prompt": "Design a referral program for a local yoga studio, including the incentive for existing and new members, how to track referrals, and how to launch it.",
+    "checks": {
+      "min_words": 120,
+      "must_match": [
+        [
+          "referr"
+        ],
+        [
+          "incentive|reward|discount"
+        ],
+        [
+          "track"
+        ],
+        [
+          "launch"
+        ]
+      ],
+      "must_not": []
+    }
+  },
+  {
+    "id": "P38",
+    "category": "software-technical",
+    "difficulty": "medium",
+    "prompt": "Design a database schema for a small library covering patrons, books, loans, and fines. Explain the tables, keys, and relationships in plain language.",
+    "checks": {
+      "min_words": 140,
+      "must_match": [
+        [
+          "patron"
+        ],
+        [
+          "book"
+        ],
+        [
+          "loan"
+        ],
+        [
+          "fine"
+        ],
+        [
+          "primary key|foreign key|relationship"
+        ]
+      ],
+      "must_not": []
+    }
+  },
+  {
+    "id": "P39",
+    "category": "software-technical",
+    "difficulty": "hard",
+    "prompt": "Review this login flow for security risks and list the top five fixes in priority order: the user enters email and password, the server checks them against the database and returns a token stored in localStorage; password reset emails a temporary password in plain text.",
+    "checks": {
+      "min_words": 150,
+      "must_match": [
+        [
+          "localStorage|local storage|XSS"
+        ],
+        [
+          "plain text|plaintext|reset|email"
+        ],
+        [
+          "hash|bcrypt|argon"
+        ],
+        [
+          "rate limit|brute|lockout"
+        ],
+        [
+          "priority|first"
+        ]
+      ],
+      "must_not": []
+    }
+  },
+  {
+    "id": "P40",
+    "category": "software-technical",
+    "difficulty": "medium",
+    "prompt": "Write a Python function to merge two sorted lists into one sorted list without using the built-in sort(). Briefly explain its time and space complexity.",
+    "checks": {
+      "min_words": 70,
+      "must_match": [
+        [
+          "def "
+        ],
+        [
+          "while|if"
+        ],
+        [
+          "O\\(n|O\\(n \\+|linear"
+        ],
+        [
+          "space|memory"
+        ]
+      ],
+      "must_not": []
+    }
+  },
+  {
+    "id": "P41",
+    "category": "software-technical",
+    "difficulty": "medium",
+    "prompt": "Explain how to structure a REST API for a simple task manager (users, projects, tasks, comments). Provide the endpoints, HTTP methods, and common status codes.",
+    "checks": {
+      "min_words": 120,
+      "must_match": [
+        [
+          "GET"
+        ],
+        [
+          "POST"
+        ],
+        [
+          "PUT|PATCH|DELETE"
+        ],
+        [
+          "200|201|404"
+        ]
+      ],
+      "must_not": []
+    }
+  },
+  {
+    "id": "P42",
+    "category": "software-technical",
+    "difficulty": "hard",
+    "prompt": "Design a rollout plan for a feature-flag system for a 20-person engineering team, including risk controls and metrics.",
+    "checks": {
+      "min_words": 140,
+      "must_match": [
+        [
+          "feature flag"
+        ],
+        [
+          "gradual|canary|rollout"
+        ],
+        [
+          "rollback|kill switch"
+        ],
+        [
+          "metric"
+        ]
+      ],
+      "must_not": []
+    }
+  },
+  {
+    "id": "P43",
+    "category": "analysis-decision",
+    "difficulty": "hard",
+    "prompt": "Evaluate whether a local coffee shop should extend opening hours from 7am-5pm to 7am-8pm. The shop is profitable, has six staff, and sees most traffic before 11am. Give a structured recommendation with pros, cons, and what data to collect first.",
+    "checks": {
+      "min_words": 160,
+      "must_match": [
+        [
+          "recommend"
+        ],
+        [
+          "pro"
+        ],
+        [
+          "con"
+        ],
+        [
+          "data|metric"
+        ],
+        [
+          "staff"
+        ]
+      ],
+      "must_not": []
+    }
+  },
+  {
+    "id": "P44",
+    "category": "analysis-decision",
+    "difficulty": "hard",
+    "prompt": "Compare three ways to reduce food waste in a mid-size hotel: smaller buffet trays, composting, and dynamic food ordering. Recommend one to pilot first and explain why.",
+    "checks": {
+      "min_words": 150,
+      "must_match": [
+        [
+          "buffet"
+        ],
+        [
+          "compost"
+        ],
+        [
+          "ordering|inventory|forecast"
+        ],
+        [
+          "pilot"
+        ],
+        [
+          "recommend"
+        ]
+      ],
+      "must_not": []
+    }
+  },
+  {
+    "id": "P45",
+    "category": "analysis-decision",
+    "difficulty": "hard",
+    "prompt": "Analyze this decision: a 10-person agency can acquire a 4-person agency that is break-even but brings two large clients. What are the key risks and what due-diligence questions should they ask?",
+    "checks": {
+      "min_words": 150,
+      "must_match": [
+        [
+          "risk"
+        ],
+        [
+          "client"
+        ],
+        [
+          "diligence|question"
+        ],
+        [
+          "revenue|profit|contract"
+        ]
+      ],
+      "must_not": []
+    }
+  },
+  {
+    "id": "P46",
+    "category": "analysis-decision",
+    "difficulty": "medium",
+    "prompt": "A neighborhood association wants to reduce speeding on a residential street. Suggest three evidence-based interventions with cost ranges and explain how to evaluate them.",
+    "checks": {
+      "min_words": 140,
+      "must_match": [
+        [
+          "speed"
+        ],
+        [
+          "cost|budget|\\$"
+        ],
+        [
+          "evaluat|measure|metric"
+        ],
+        [
+          "three|3"
+        ]
+      ],
+      "must_not": []
+    }
+  },
+  {
+    "id": "P47",
+    "category": "data-extraction",
+    "difficulty": "easy",
+    "prompt": "Extract the required fields as JSON from this note: 'Hi, this is Priya Sharma from Northwind Traders. Please invoice us for $1,250 by March 15.' Fields: name, company, amount, due_date.",
+    "checks": {
+      "min_words": 10,
+      "must_match": [
+        [
+          "\"?name\"?\\s*[:=]"
+        ],
+        [
+          "Priya Sharma"
+        ],
+        [
+          "Northwind Traders"
+        ],
+        [
+          "1,?250"
+        ],
+        [
+          "March 15"
+        ]
+      ],
+      "must_not": []
+    }
+  },
+  {
+    "id": "P48",
+    "category": "data-extraction",
+    "difficulty": "easy",
+    "prompt": "Convert these meeting notes into a table with columns Owner, Task, Due Date. Mira will send the proposal by Friday. Tom will book the venue by Tuesday. Ana will update the budget on June 3.",
+    "checks": {
+      "min_words": 20,
+      "must_match": [
+        [
+          "Mira"
+        ],
+        [
+          "Tom"
+        ],
+        [
+          "Ana"
+        ],
+        [
+          "owner"
+        ],
+        [
+          "due"
+        ]
+      ],
+      "must_not": []
+    }
+  },
+  {
+    "id": "P49",
+    "category": "data-extraction",
+    "difficulty": "medium",
+    "prompt": "Standardize these customer names into 'First Last' format and remove duplicates: JOHN SMITH, john smith, Jane Doe, jane.doe, Bob Jones.",
+    "checks": {
+      "min_words": 5,
+      "must_match": [
+        [
+          "John Smith"
+        ],
+        [
+          "Jane Doe"
+        ],
+        [
+          "Bob Jones"
+        ]
+      ],
+      "must_not": [
+        "JOHN SMITH"
+      ]
+    }
+  },
+  {
+    "id": "P50",
+    "category": "data-extraction",
+    "difficulty": "medium",
+    "prompt": "Using this table, compute total profit and state which month had the highest profit margin. Data: January revenue 12000 cost 9000; February revenue 15000 cost 11000; March revenue 9000 cost 8000.",
+    "checks": {
+      "min_words": 30,
+      "must_match": [
+        [
+          "8,?000"
+        ],
+        [
+          "Feb|February"
+        ],
+        [
+          "26\\.?7|26\\.?67|27%"
+        ]
+      ],
+      "must_not": []
+    }
+  }
+]

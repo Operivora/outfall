@@ -10,6 +10,7 @@ import ipaddress
 import os
 import re
 import socket
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -19,6 +20,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 
 from outfall.core.router import ChatMessagesOptions, TargetHint
+from outfall.gateway.onboarding import base_paths
 from outfall.providers.model_profiles import profile_for
 
 from .anthropic import (
@@ -41,6 +43,18 @@ from .api import (
     handle_dashboard,
     handle_dashboard_asset,
     sanitized_config,
+)
+from .knowledge_api import (
+    handle_knowledge_add,
+    handle_knowledge_export,
+    handle_knowledge_forget,
+    handle_knowledge_get,
+    handle_knowledge_import,
+    handle_knowledge_list,
+    handle_knowledge_promote,
+    handle_knowledge_reject,
+    handle_knowledge_rollback,
+    handle_knowledge_status,
 )
 from .openai import (
     IGNORED_FIELD_NOTES,
@@ -173,6 +187,8 @@ class LlmGateway:
         api_keys: list[ApiKey] | None = None,
     ) -> None:
         self.router = router
+        if hasattr(router, "knowledge_read_only"):
+            router.knowledge_read_only = read_only
         self.port = port
         self.host = host
         self.auth_token = auth_token
@@ -245,7 +261,14 @@ class LlmGateway:
             raise RuntimeError(f"gateway could not resolve {self.host}")
         family, socktype, proto, _, address = infos[0]
         sock = socket.socket(family, socktype, proto)
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        # Windows SO_REUSEADDR lets a second socket bind the same port (and both
+        # answer unpredictably); SO_EXCLUSIVEADDRUSE is the Windows equivalent
+        # of "this port is taken" so the second `outfall serve` reports it.
+        exclusive = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
+        if exclusive is not None and sys.platform == "win32":
+            sock.setsockopt(socket.SOL_SOCKET, exclusive, 1)
+        else:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             sock.bind(address)
             sock.listen(2048)
@@ -414,9 +437,23 @@ class LlmGateway:
             where the privacy gate sits, so an adapter can be written against
             the real surface instead of a guess.
             """
+            paths = base_paths()
             return {
                 "service": "outfall",
                 "role": "privacy-gated router",
+                "base_urls": {
+                    "openai": paths["openai"],
+                    "anthropic": paths["anthropic"],
+                },
+                "surfaces": {
+                    "chat_completions": "/v1/chat/completions",
+                    "responses": "/v1/responses",
+                    "models": "/v1/models",
+                    "anthropic_messages": "/v1/messages",
+                    "anthropic_count_tokens": "/v1/messages/count_tokens",
+                    "capabilities": "/v1/capabilities",
+                    "health": "/health",
+                },
                 "chat_completions": {
                     "path": "/v1/chat/completions",
                     "protocols": ["openai", "anthropic"],
@@ -741,8 +778,8 @@ class LlmGateway:
             return await handle_api_usage_reset(self, request)
 
         @app.get("/api/connect")
-        async def api_connect() -> Any:
-            return handle_api_connect(self)
+        async def api_connect(request: Request) -> Any:
+            return handle_api_connect(self, request)
 
         @app.get("/api/decisions")
         async def api_decisions(request: Request) -> Any:
@@ -751,6 +788,46 @@ class LlmGateway:
         @app.get("/api/crossings")
         async def api_crossings(request: Request) -> Any:
             return await handle_api_crossings(self, request)
+
+        @app.get("/api/knowledge/status")
+        async def api_knowledge_status() -> Any:
+            return await handle_knowledge_status(self)
+
+        @app.get("/api/knowledge/entries")
+        async def api_knowledge_entries(request: Request) -> Any:
+            return await handle_knowledge_list(self, request)
+
+        @app.get("/api/knowledge/entries/{entry_id}")
+        async def api_knowledge_entry(entry_id: str) -> Any:
+            return await handle_knowledge_get(self, entry_id)
+
+        @app.post("/api/knowledge/entries/{entry_id}/promote")
+        async def api_knowledge_promote(request: Request, entry_id: str) -> Any:
+            return await handle_knowledge_promote(self, request, entry_id)
+
+        @app.post("/api/knowledge/entries/{entry_id}/reject")
+        async def api_knowledge_reject(request: Request, entry_id: str) -> Any:
+            return await handle_knowledge_reject(self, request, entry_id)
+
+        @app.post("/api/knowledge/entries/{entry_id}/rollback")
+        async def api_knowledge_rollback(request: Request, entry_id: str) -> Any:
+            return await handle_knowledge_rollback(self, request, entry_id)
+
+        @app.post("/api/knowledge/entries/{entry_id}/forget")
+        async def api_knowledge_forget(request: Request, entry_id: str) -> Any:
+            return await handle_knowledge_forget(self, request, entry_id)
+
+        @app.post("/api/knowledge/add")
+        async def api_knowledge_add(request: Request) -> Any:
+            return await handle_knowledge_add(self, request)
+
+        @app.post("/api/knowledge/import")
+        async def api_knowledge_import(request: Request) -> Any:
+            return await handle_knowledge_import(self, request)
+
+        @app.get("/api/knowledge/export")
+        async def api_knowledge_export(request: Request) -> Any:
+            return await handle_knowledge_export(self, request)
 
         @app.get("/api/events")
         async def api_events(request: Request) -> Any:

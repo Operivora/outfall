@@ -9,8 +9,8 @@ authors:
     affiliation: "Operivora"
     email: "hello@operivora.com"
     website: "https://operivora.com"
-version: "0.3.1"
-date-released: "2026-12-22"
+version: "0.3.2"
+date-released: "2026-12-28"
 license: "CC-BY-4.0"
 repository-code: "https://github.com/Operivora/outfall"
 url: "https://operivora.com"
@@ -25,26 +25,29 @@ abstract: >-
   Local-frontier hybrids commonly forward the user's original prompt to the cloud.
   Outfall is a local-first hybrid architecture built around two reinforcing returns:
   ownership and control (the local worker and the user keep the session, tool
-  execution, boundary decisions and memory; requests marked private or `model: local`
+  execution, boundary decisions and memory; requests marked private or model: local
   never leave) and token efficiency across tiers (routine turns and tool calls run
   locally with no provider call; a fresh guide note serves repeat asks with no provider
   call; only a compressed payload crosses---a worker-authored delegated brief under a
-  handover ceiling, or a goal-shaped guide envelope (caller- or worker-authored, from a
-  user-invoked request, a worker-emitted ASK, the router-offered consult tool, or the
-  opt-in failed-tool auto-guide) through the same gate and a prepared `kind="ask"`
-  record, not under the ceiling). With the default privacy setting enabled, a
-  deterministic four-stage gate (generalise machine context, redact credential shapes,
-  rescan, block critical) runs on the outbound payload together with any
-  router-attached material slice and compacted tool schema, and a prepared crossing
-  record is written before the provider call, with the call blocked if the record
-  cannot be written. Paper 1 covers the hybrid boundary and protocol layer (v0.3.1
-  line) with preliminary measurements from stock, untuned workers and states the
-  limits of that evidence. The v0.4.0 Knowledge Box and worker learning are scoped to
-  a second paper.
+  handover ceiling, or a goal-shaped guide envelope through the same gate and a
+  prepared ask record). A deterministic four-stage gate (generalise machine context,
+  redact credential shapes, rescan, block critical) and a fail-closed prepared crossing
+  record govern every outbound payload. Paper 1 reports the 0.3.2 hybrid-boundary
+  evaluation: a 50-task hybrid run on an 8 GB consumer GPU completed 40/50 tasks
+  usably (80%; 10 local, 30 remote; 10 handover-guard refusals; 0 frontier failures or
+  timeouts), and a 50-task deterministic rubric benchmark across three 1B-4B workers
+  reached 30-31/50 passes for the 3-4B workers; crossed tasks passed 42/54 (78%) vs
+  36/63 (57%) locally answered. The gate corpus is 0/23 leaked spans and 0/25
+  over-redactions (14.3% and 13.3% Wilson upper bounds); 2,486 hermetic tests pass.
+  The paper does not claim that hybrid beats frontier-only or local-only. The v0.4.0
+  Knowledge Box and worker learning are scoped to a second paper.
 notes: >-
   This CFF describes Paper 1 (type: article; CC-BY-4.0). The Outfall code in the
   linked repository is licensed Apache-2.0; the model card and dataset card are
-  CC-BY-4.0. Paper 1 is pinned to the public release v0.3.1 (tag v0.3.1, commit
-  58783a0, 1,131 hermetic tests; artifact dated 2026-12-16, while date-released above
-  is the paper draft date 2026-12-22). The Zenodo DOI is assigned by the founder at
-  submission; this file is a draft release record and intentionally carries no DOI.
+  CC-BY-4.0. Paper 1 is pinned to the 0.3.2 hybrid-boundary release (version 0.3.2;
+  2,486 hermetic tests; 98 source files; tested build bundle sha256
+  b238f627b00f178b12bbc826326e9d69af130f0039f0f7322c916e7752b1316c); the v0.3.2
+  release tag and commit are cut by the founder at submission. The v0.3.1 release
+  (tag v0.3.1, commit 79c1347, 1,131 tests; 2026-12-16) supplies only labelled
+  reference measurements. The Zenodo DOI is assigned by the founder at submission;
+  this file is a draft release record and intentionally carries no DOI.

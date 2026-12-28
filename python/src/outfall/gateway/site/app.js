@@ -1,5 +1,5 @@
 /* outfall dashboard — Swiss instrument-panel SPA.
-   Sections: status · chat · models · runtimes · worker · provider keys ·
+   Sections: status · chat · models · knowledge · runtimes · worker · provider keys ·
    events · usage · audit · crossings · decisions · config.
    Polls /api/runners + /api/status; streams router events over SSE.
    The rail is plain buttons wired through the same #tabs .tab selectors, so the
@@ -11,7 +11,7 @@ const TOKEN_KEY = "ar_dash_token";
 const THEME_KEY = "outfall-theme";
 // Shown in the sidebar foot so "did the new build load?" is answerable at a
 // glance instead of by guesswork about caches. Bump it with any visible change.
-const UI_BUILD = "2026.11.14a";
+const UI_BUILD = "2026.12.25a";
 
 const state = {
   token: null,
@@ -32,7 +32,24 @@ const state = {
   decisionsPath: null,
   decisionsAt: 0,
   workerHost: null,
+  lastLaunch: null,
   connect: null,
+  connectUrls: null,
+  connectSnippets: null,
+  connectTab: "chat",
+  kbStatus: null,
+  kbEntries: [],
+  kbTotal: 0,
+  kbLimit: 50,
+  kbOffset: 0,
+  kbView: "inbox",
+  kbReview: "",
+  kbQuery: "",
+  kbSelected: null,
+  kbDetail: null,
+  kbDiff: null,
+  kbConfig: null,
+  kbLoaded: false,
   routingEditing: false,
   evFilter: "all",
   evPaused: false,
@@ -363,7 +380,7 @@ $("token-input").addEventListener("keydown", (e) => {
 
 /* ------------------------------------------------------------- tabs */
 
-const PANELS = ["overview", "providers", "models", "runners", "worker", "chat", "events", "usage", "audit", "crossings", "decisions", "config"];
+const PANELS = ["overview", "providers", "models", "knowledge", "runners", "worker", "chat", "events", "usage", "audit", "crossings", "decisions", "config"];
 
 function switchTab(tab, silent) {
   if (!PANELS.includes(tab)) tab = "overview";
@@ -398,6 +415,7 @@ function switchTab(tab, silent) {
   if (tab === "decisions") loadDecisions();
   if (tab === "worker") loadWorkerHost();
   if (tab === "config") loadConfig();
+  if (tab === "knowledge") loadKnowledge();
   if (tab === "providers") loadProviders();
   if (tab === "chat") { renderChatModels(); renderChatLog(); }
   if (tab === "overview") {
@@ -1060,6 +1078,7 @@ async function loadModelsCatalog() {
     if (!out) return;
     state.models = out.data || [];
     renderChatModels();
+    if (state.connect) renderConnectModels();
   } catch (_) {
     // /v1/models failing leaves the select with "router" only; not worth a toast.
   }
@@ -1406,11 +1425,34 @@ function renderOverview() {
   ]);
 
   const hw = s.hardware || {};
+  const cores = hw.physicalCores || hw.cpuCores;
+  const cpuBits = [];
+  if (hw.cpuModel) cpuBits.push(esc(hw.cpuModel));
+  let coreText = `${cores || "?"} cores`;
+  if (hw.physicalCores && hw.cpuCores && hw.physicalCores !== hw.cpuCores) coreText += ` / ${hw.cpuCores} logical`;
+  cpuBits.push(coreText);
+  if (hw.simd) cpuBits.push(esc(hw.simd));
   const hwRows = [
-    ["cpu", `${hw.cpuCores || "?"} cores`],
+    ["cpu", cpuBits.join(" · ")],
     ["memory", `${hw.memGb || "?"} GB`],
   ];
-  if (hw.gpu) hwRows.push(["gpu", `${esc(hw.gpuName || "?")} · ${hw.gpuMemoryGb}GB vram`]);
+  const accelerators = Array.isArray(hw.accelerators) ? hw.accelerators : [];
+  if (hw.gpu) {
+    const gpuBits = [esc(hw.gpuName || "?"), esc(hw.gpuBackend || "gpu")];
+    const vram = [];
+    if (hw.gpuMemoryGb) vram.push(`${hw.gpuMemoryGb}GB`);
+    if (hw.gpuFreeMemoryGb) vram.push(`${hw.gpuFreeMemoryGb}GB free`);
+    if (vram.length) gpuBits.push(vram.join(" / "));
+    if (hw.gpuCount > 1) gpuBits.push(`${hw.gpuCount} gpus`);
+    hwRows.push(["gpu", gpuBits.join(" · ")]);
+    if (hw.gpuVendor) hwRows.push(["gpu vendor", esc(hw.gpuVendor)]);
+    if (hw.gpuDriver) hwRows.push(["gpu driver", esc(hw.gpuDriver)]);
+    if (hw.cudaComputeCap) hwRows.push(["compute capability", esc(hw.cudaComputeCap)]);
+    if (hw.cudaMajor) hwRows.push(["cuda", `CUDA ${esc(hw.cudaMajor)}`]);
+  }
+  if (accelerators.length) {
+    hwRows.push(["accelerators", accelerators.map(esc).join(", ")]);
+  }
   hwRows.push(["models dir", esc(s.modelsDir || "none")]);
   $("ov-hw").innerHTML = kvHtml(hwRows);
 }
@@ -1608,6 +1650,8 @@ function renderAllStatus() {
   renderDelegation();
   renderBudget();
   renderWorkerStats();
+  renderConnectReadOnly();
+  renderKnowledgeReadOnly();
 }
 
 /* ------------------------------------------------------------- header + footer */
@@ -1642,8 +1686,15 @@ function renderHeader() {
   chips.push(
     `<span class="hchip${gateActive ? "" : " bad"}" title="${gateTip}">gate <b>${esc(gateLabel)}</b></span>`
   );
-  if (hw.gpu) chips.push(`<span class="hchip">gpu <b>${esc(hw.gpuName || "?")}</b> ${hw.gpuMemoryGb}GB</span>`);
-  else chips.push(`<span class="hchip">cpu <b>${hw.cpuCores || "?"}</b> cores</span>`);
+  if (hw.gpu) {
+    const backend = hw.gpuBackend ? ` ${esc(hw.gpuBackend)}` : "";
+    const free = hw.gpuFreeMemoryGb ? ` · ${hw.gpuFreeMemoryGb}GB free` : "";
+    chips.push(`<span class="hchip">gpu <b>${esc(hw.gpuName || "?")}</b>${backend} ${hw.gpuMemoryGb}GB${free}</span>`);
+  } else {
+    const cores = hw.physicalCores || hw.cpuCores;
+    const simd = hw.simd ? ` · ${esc(hw.simd)}` : "";
+    chips.push(`<span class="hchip">cpu <b>${cores || "?"}</b> cores${simd}</span>`);
+  }
   $("header-chips").innerHTML = chips.join("");
   // The rail's footer is the always-visible version of the worker state; the
   // header chips are the first thing to disappear on a narrow screen.
@@ -1658,11 +1709,19 @@ function renderBottom() {
   if (!s) return;
   const hw = s.hardware || {};
   const parts = [];
-  if (hw.gpu) parts.push(`gpu <b>${esc(hw.gpuName || "?")}</b> · ${hw.gpuMemoryGb}GB vram`);
-  parts.push(`cpu <b>${hw.cpuCores || "?"}</b> · ${hw.memGb || "?"}GB ram`);
+  if (hw.gpu) {
+    const backend = hw.gpuBackend ? ` · ${esc(hw.gpuBackend)}` : "";
+    const free = hw.gpuFreeMemoryGb ? ` · ${hw.gpuFreeMemoryGb}GB free` : "";
+    parts.push(`gpu <b>${esc(hw.gpuName || "?")}</b>${backend} · ${hw.gpuMemoryGb}GB vram${free}`);
+  }
+  const cores = hw.physicalCores || hw.cpuCores;
+  const simd = hw.simd ? ` · ${esc(hw.simd)}` : "";
+  parts.push(`cpu <b>${cores || "?"}</b> cores${simd} · ${hw.memGb || "?"}GB ram`);
   parts.push(`models dir <b>${esc(s.modelsDir || "none")}</b>`);
   $("hw").innerHTML = `hw · ${parts.join(" · ")}`;
   $("ro").textContent = s.readOnly ? "read only gateway: config and model ops disabled" : "";
+  renderConnectReadOnly();
+  renderKnowledgeReadOnly();
 }
 
 /* ------------------------------------------------------------- models tab */
@@ -1802,18 +1861,32 @@ async function deleteModel(btn) {
 
 async function launchWorker(model, runner) {
   const nCtx = parseInt($("worker-ctx").value, 10) || 8192;
-  const nGpuLayers = parseInt($("worker-gpu").value, 10) || 0;
+  const snapW = (state.snap && state.snap.worker) || {};
+  const rawGpu = $("worker-gpu").value.trim();
+  const loadedGpu = String(snapW.nGpuLayers ?? -1);
+  const parsedGpu = parseInt(rawGpu, 10);
+  const nGpuLayers = Number.isFinite(parsedGpu) ? parsedGpu : -1;
+  // A legacy loaded `0` is not an explicit CPU choice: mark explicit only when
+  // the user changed the field or the config already carries the marker.
+  const gpuLayersExplicit =
+    rawGpu === "0" && (rawGpu !== loadedGpu || snapW.gpuLayersExplicit === true);
   const errEl = $("worker-err");
   errEl.classList.add("hidden");
   try {
     const out = await api("/api/runner/launch", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ model, runner, nCtx, nGpuLayers }),
+      body: JSON.stringify({ model, runner, nCtx, nGpuLayers, gpuLayersExplicit }),
     });
     if (!out) return;
     if (out.ok) {
-      toast(`worker → ${out.worker || model}`);
+      state.lastLaunch = { ...out, model, runner };
+      renderWorkerPlan();
+      toast(`worker → ${out.worker || model}${out.note ? " · " + out.note : ""}`);
+      if (out.deviceWarning) {
+        errEl.textContent = out.deviceWarning;
+        errEl.classList.remove("hidden");
+      }
       refreshAll("providers");
     } else {
       errEl.textContent = out.error || "launch failed";
@@ -1823,6 +1896,35 @@ async function launchWorker(model, runner) {
     errEl.textContent = String(err.message || err);
     errEl.classList.remove("hidden");
   }
+}
+
+function renderWorkerPlan() {
+  const el = $("worker-plan");
+  if (!el) return;
+  const w = (state.snap && state.snap.worker) || {};
+  const l = state.lastLaunch || {};
+  const bits = [];
+  const nCtx = l.nCtx ?? w.nCtx;
+  const layers = l.nGpuLayers ?? w.nGpuLayers;
+  if (nCtx != null) bits.push(`ctx ${esc(nCtx)}`);
+  if (layers != null) bits.push(`gpu layers ${esc(layers)}`);
+  const kv = l.kvCacheType ?? w.kvCacheType;
+  const flash = l.flashAttention ?? w.flashAttention;
+  if (kv) bits.push(`kv ${esc(kv)}`);
+  if (flash != null) bits.push(`flash attention ${flash ? "on" : "off"}`);
+  const runnerName = l.runner || w.runner;
+  if (runnerName) bits.push(`runner ${esc(runnerName)}`);
+  const note = l.note || w.note;
+  const warning = l.deviceWarning || w.deviceWarning;
+  const accelerator = l.accelerator ?? w.accelerator;
+  const variant = l.variant ?? w.variant;
+  if (accelerator) bits.push(`accelerator ${esc(accelerator)}`);
+  if (variant) bits.push(`asset variant ${esc(variant)}`);
+  let html = bits.length ? `Applied plan: ${bits.join(" · ")}` : "";
+  if (note) html += `${html ? "<br>" : ""}Note: ${esc(note)}`;
+  if (warning) html += `${html ? "<br>" : ""}<b>Device warning:</b> ${esc(warning)}`;
+  el.innerHTML = html;
+  el.classList.toggle("hidden", !html);
 }
 
 function renderTasks() {
@@ -1916,6 +2018,76 @@ function renderRunnerCards() {
   }
 }
 
+function renderRuntimeAcquire() {
+  const sel = $("runtime-accelerator");
+  const note = $("runtime-accelerators");
+  if (!sel) return;
+  const hw = (state.snap && state.snap.hardware) || {};
+  const choices = (Array.isArray(hw.accelerators) ? hw.accelerators : []).map((a) => String(a));
+  // The snapshot polls every few seconds. Rebuilding the options each time
+  // closes an open dropdown and drops focus/selection, so only rebuild when
+  // the accelerator list actually changes.
+  const signature = choices.join(",");
+  if (sel.dataset.choices !== signature) {
+    const current = sel.value;
+    const focused = document.activeElement === sel;
+    sel.innerHTML =
+      `<option value="">auto (probe)</option>` +
+      choices.map((a) => `<option value="${esc(a)}">${esc(a)}</option>`).join("");
+    sel.value = current === "" || choices.includes(current) ? current : "";
+    sel.dataset.choices = signature;
+    if (focused) sel.focus();
+  }
+  if (note) {
+    const bits = [];
+    if (hw.gpuVendor) bits.push(`vendor ${esc(hw.gpuVendor)}`);
+    if (hw.gpuBackend) bits.push(`backend ${esc(hw.gpuBackend)}`);
+    if (hw.gpuDriver) bits.push(`driver ${esc(hw.gpuDriver)}`);
+    if (hw.cudaComputeCap) bits.push(`compute capability ${esc(hw.cudaComputeCap)}`);
+    if (hw.cudaMajor) bits.push(`CUDA ${esc(hw.cudaMajor)}`);
+    if (choices.length) bits.push(`available ${choices.map(esc).join(", ")}`);
+    note.innerHTML = bits.length ? bits.join(" · ") : "no hardware probe yet";
+  }
+}
+
+async function acquireRuntime() {
+  const btn = $("runtime-acquire");
+  const result = $("runtime-acquire-result");
+  const sel = $("runtime-accelerator");
+  if (!btn || !result) return;
+  const accelerator = sel ? sel.value : "";
+  const payload = { download: true };
+  if (accelerator) payload.accelerator = accelerator;
+  btn.disabled = true;
+  result.classList.remove("hidden");
+  result.textContent = "acquiring llama.cpp runtime…";
+  try {
+    const out = await api("/api/runtime/acquire", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (out && out.ok) {
+      const bits = [];
+      if (out.source) bits.push(out.source);
+      if (out.accelerator) bits.push(out.accelerator);
+      if (out.variant) bits.push(`variant ${out.variant}`);
+      if (out.binary) bits.push(out.binary);
+      result.textContent = "acquired: " + bits.join(" · ");
+      toast("runtime acquired" + (out.variant ? " (" + out.variant + ")" : ""));
+      refreshAll();
+    } else {
+      result.textContent = "acquire failed: " + ((out && out.reason) || "unknown reason");
+    }
+  } catch (err) {
+    const body = err && err.body;
+    const reason = body && (body.reason || (body.error && body.error.message));
+    result.textContent = "acquire failed: " + (reason || String(err.message || err));
+  } finally {
+    btn.disabled = false;
+  }
+}
+
 /* ------------------------------------------------------------- server log */
 
 const logDrawer = { timer: null, runner: "llama.cpp" };
@@ -1954,35 +2126,261 @@ async function loadLog() {
 
 $("ld-close").addEventListener("click", closeLog);
 $("ld-refresh").addEventListener("click", loadLog);
+$("runtime-acquire")?.addEventListener("click", acquireRuntime);
 
 /* ------------------------------------------------------------- worker tab */
 
+/* ------------------------------------------------------------- connect panel */
+
+const CONNECT_TABS = ["chat", "responses", "anthropic", "curlsdk"];
+// Placeholder only: the real gateway key is never printed or rendered here.
+const CONNECT_KEY = "<gateway-key>";
+
+function connectBaseUrls(out) {
+  const raw = out || {};
+  const packed = raw.baseUrls || raw.base_urls || raw.urls || {};
+  const norm = (v) => String(v == null ? "" : v).trim().replace(/\/+$/, "");
+  let gateway = norm(packed.gateway || packed.root || raw.gatewayUrl || raw.gateway_url);
+  let openai = norm(packed.openai || packed.openAI || raw.openaiBaseUrl || raw.openai_base_url);
+  let anthropic = norm(packed.anthropic || raw.anthropicBaseUrl || raw.anthropic_base_url);
+  // Compatibility with the older /api/connect shape: baseUrl is the OpenAI
+  // base (gateway + /v1); the Anthropic root is the same host without /v1.
+  const legacy = norm(raw.baseUrl || raw.base_url);
+  if (legacy) {
+    if (/\/v1$/i.test(legacy)) {
+      if (!openai) openai = legacy;
+      if (!gateway) gateway = legacy.replace(/\/v1$/i, "");
+    } else if (!openai) {
+      openai = legacy + "/v1";
+      if (!gateway) gateway = legacy;
+    }
+  }
+  if (gateway) {
+    if (!openai) openai = gateway + "/v1";
+    if (!anthropic) anthropic = gateway;
+  }
+  if (openai && !gateway) gateway = openai.replace(/\/v1$/i, "");
+  if (gateway && !anthropic) anthropic = gateway;
+  if (anthropic && !openai) openai = anthropic + "/v1";
+  return { gateway, openai, anthropic };
+}
+
+function connectModelIds(out) {
+  const rows = [];
+  const seen = new Set();
+  const add = (id, note) => {
+    const key = String(id == null ? "" : id).trim();
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    rows.push({ id: key, note: String(note == null ? "" : note).trim() });
+  };
+  add("router", "worker-first; delegates through the privacy gate");
+  add("guide", "consult the guide");
+  add("local", "local worker only");
+  const raw = out && (out.models || out.modelIds || out.model_ids);
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (typeof item === "string") add(item);
+      else if (item && typeof item === "object") {
+        add(item.id || item.model, item.note || item.role || item.provider);
+      }
+    }
+  } else if (raw && typeof raw === "object") {
+    for (const [id, note] of Object.entries(raw)) {
+      add(id, typeof note === "string" ? note : "");
+    }
+  }
+  const catalog = Array.isArray(state.models) ? state.models : [];
+  for (const m of catalog) if (m && m.id) add(m.id, m.owned_by || "");
+  return rows;
+}
+
+function renderConnectModels() {
+  const el = $("connect-models");
+  if (!el) return;
+  const rows = connectModelIds(state.connect);
+  el.innerHTML = rows
+    .map((m) => `<code class="cmodel" title="${esc(m.note)}">${esc(m.id)}</code>`)
+    .join("");
+}
+
+function connectSnippets(urls) {
+  const key = CONNECT_KEY;
+  const oa = urls.openai;
+  const an = urls.anthropic;
+  const chat = [
+    `curl ${oa}/chat/completions \\`,
+    `  -H 'Authorization: Bearer ${key}' \\`,
+    "  -H 'Content-Type: application/json' \\",
+    `  -d '{"model":"router","messages":[{"role":"user","content":"Hello"}]}'`,
+  ].join("\n");
+  const responses = [
+    `curl ${oa}/responses \\`,
+    `  -H 'Authorization: Bearer ${key}' \\`,
+    "  -H 'Content-Type: application/json' \\",
+    `  -d '{"model":"router","input":"Hello"}'`,
+  ].join("\n");
+  const anthropic = [
+    `curl ${an}/v1/messages \\`,
+    `  -H 'x-api-key: ${key}' \\`,
+    "  -H 'anthropic-version: 2023-06-01' \\",
+    "  -H 'Content-Type: application/json' \\",
+    `  -d '{"model":"router","max_tokens":512,"messages":[{"role":"user","content":"Hello"}]}'`,
+  ].join("\n");
+  const curlsdk = [
+    `export OPENAI_BASE_URL=${oa}`,
+    `export ANTHROPIC_BASE_URL=${an}`,
+    `export OPENAI_API_KEY='${key}'`,
+    `export ANTHROPIC_API_KEY='${key}'`,
+    "",
+    "# Python SDK:",
+    "from openai import OpenAI",
+    `client = OpenAI(base_url="${oa}", api_key="${key}")`,
+  ].join("\n");
+  return { chat, responses, anthropic, curlsdk };
+}
+
+function setConnectState(mode, error) {
+  const show = {
+    loading: $("connect-loading"),
+    error: $("connect-error"),
+    empty: $("connect-empty"),
+    content: $("connect-content"),
+  };
+  for (const [name, el] of Object.entries(show)) {
+    if (el) el.classList.toggle("hidden", name !== mode);
+  }
+  if (mode === "error" && $("connect-error-msg")) {
+    $("connect-error-msg").textContent = error || "Could not load connection details.";
+  }
+  if (mode === "content") renderConnectReadOnly();
+}
+
+function renderConnectReadOnly() {
+  const el = $("connect-readonly");
+  if (!el) return;
+  const readOnly = !!((state.snap && state.snap.readOnly) || (state.status && state.status.readOnly));
+  el.classList.toggle("hidden", !readOnly);
+}
+
+function selectConnectTab(tab) {
+  if (!CONNECT_TABS.includes(tab)) tab = "chat";
+  state.connectTab = tab;
+  for (const b of document.querySelectorAll("#connect-tabs [data-connect-tab]")) {
+    const on = b.dataset.connectTab === tab;
+    b.classList.toggle("on", on);
+    b.setAttribute("aria-selected", on ? "true" : "false");
+    b.tabIndex = on ? 0 : -1;
+  }
+  const pre = $("connect-snippet");
+  const snippets = state.connectSnippets || {};
+  if (pre) pre.textContent = snippets[tab] || "";
+  const status = $("connect-copy-status");
+  if (status) status.textContent = "";
+  const copy = $("connect-copy");
+  if (copy) copy.textContent = "copy";
+}
+
+function renderConnect() {
+  const out = state.connect;
+  const urls = state.connectUrls || connectBaseUrls(out);
+  state.connectUrls = urls;
+  if (!urls.openai || !urls.anthropic) {
+    setConnectState("empty");
+    return;
+  }
+  if ($("connect-openai-url")) $("connect-openai-url").textContent = urls.openai;
+  if ($("connect-anthropic-url")) $("connect-anthropic-url").textContent = urls.anthropic;
+  renderConnectModels();
+  state.connectSnippets = connectSnippets(urls);
+  selectConnectTab(state.connectTab);
+  setConnectState("content");
+}
+
 async function loadConnect() {
+  setConnectState("loading");
   try {
     const out = await api("/api/connect");
-    if (!out) return;
-    state.connect = out;
-    const rows = (out.harnesses || []).map((h) => {
-      const cmds = [h.setup, h.run].filter(Boolean);
-      return `<div class="connect-row">
-        <div class="connect-name">${esc(h.name)}</div>
-        <div class="connect-cmds">${cmds
-          .map((c) => `<pre class="connect-cmd">${esc(c)}</pre>`)
-          .join("")}</div>
-        <button class="btn sm ghost" data-copy="${esc(cmds.join("\n"))}">copy</button>
-      </div>`;
-    });
-    $("connect-body").innerHTML = rows.join("");
-    for (const b of document.querySelectorAll("#connect-body [data-copy]")) {
-      b.addEventListener("click", () => {
-        const text = b.dataset.copy || "";
-        if (navigator.clipboard) navigator.clipboard.writeText(text);
-        toastOnce("connect-copy", "copied");
-      });
+    if (!out) {
+      setConnectState("error", "Could not load connection details (not authorized or no response).");
+      return;
     }
+    state.connect = out;
+    state.connectUrls = connectBaseUrls(out);
+    renderConnect();
   } catch (err) {
-    toastOnce("connect", "connect: " + String(err.message || err));
+    state.connect = null;
+    state.connectUrls = null;
+    setConnectState("error", "connect: " + String(err.message || err));
   }
+}
+
+async function copyConnectSnippet() {
+  const pre = $("connect-snippet");
+  const text = pre ? pre.textContent || "" : "";
+  if (!text) return;
+  let ok = false;
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+      ok = true;
+    }
+  } catch (_) { ok = false; }
+  if (!ok) {
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      ok = document.execCommand("copy");
+      ta.remove();
+    } catch (_) { ok = false; }
+  }
+  const status = $("connect-copy-status");
+  const btn = $("connect-copy");
+  if (ok) {
+    if (status) status.textContent = "Copied to clipboard";
+    if (btn) btn.textContent = "copied";
+    toastOnce("connect-copy", "copied");
+    setTimeout(() => {
+      if (btn) btn.textContent = "copy";
+      if (status) status.textContent = "";
+    }, 1800);
+  } else if (status) {
+    status.textContent = "Copy failed — select the snippet and copy it.";
+  }
+}
+
+function initConnectPanel() {
+  const tabs = $("connect-tabs");
+  if (tabs) {
+    tabs.addEventListener("click", (e) => {
+      const btn = e.target && e.target.closest ? e.target.closest("[data-connect-tab]") : null;
+      if (btn) selectConnectTab(btn.dataset.connectTab);
+    });
+    tabs.addEventListener("keydown", (e) => {
+      if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
+      const btns = Array.from(tabs.querySelectorAll("[data-connect-tab]"));
+      const cur = btns.findIndex((b) => b.dataset.connectTab === state.connectTab);
+      let next = cur;
+      if (e.key === "ArrowRight") next = (cur + 1) % btns.length;
+      else if (e.key === "ArrowLeft") next = (cur - 1 + btns.length) % btns.length;
+      else if (e.key === "Home") next = 0;
+      else if (e.key === "End") next = btns.length - 1;
+      if (btns[next]) {
+        e.preventDefault();
+        selectConnectTab(btns[next].dataset.connectTab);
+        btns[next].focus();
+      }
+    });
+  }
+  const copy = $("connect-copy");
+  if (copy) copy.addEventListener("click", copyConnectSnippet);
+  const retry = $("connect-retry");
+  if (retry) retry.addEventListener("click", () => loadConnect());
 }
 
 async function loadWorkerHost() {
@@ -2109,6 +2507,7 @@ function renderWorker() {
   // model is selected, because at that point the tab has something to say.
   const empty = $("worker-empty");
   if (empty) empty.classList.toggle("hidden", !!model);
+  renderWorkerPlan();
 }
 
 function renderWorkerStats() {
@@ -3141,7 +3540,7 @@ $("crossings-refresh").addEventListener("click", loadCrossings);
 
 const SET_DEFAULTS = {
   knowledge: { dir: "~/.outfall/knowledge", topK: 3, maxNotes: 500, stalenessDays: 30 },
-  teacher: { targets: [], maxAsksPerTask: 2, maxOutputTokens: 800, autoAsk: "off" },
+  teacher: { targets: [], maxAsksPerTask: 2, maxOutputTokens: null, autoAsk: "off" },
   requestLog: { enabled: false, path: "" },
   decisionLog: { enabled: true, path: "" },
 };
@@ -3161,6 +3560,18 @@ function setNum(id, fallback) {
 function setInt(id, fallback) {
   const n = Math.trunc(setNum(id, fallback));
   return Number.isFinite(n) ? n : (fallback ?? 0);
+}
+function setNullableNum(id) {
+  const raw = setVal(id);
+  if (raw === "") return null;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : null;
+}
+function setNullableInt(id) {
+  const raw = setVal(id);
+  if (raw === "") return null;
+  const n = Math.trunc(Number(raw));
+  return Number.isFinite(n) ? n : null;
 }
 function setBool(id) {
   const el = $(id);
@@ -3272,7 +3683,7 @@ function renderSettings(cfg) {
     "Delegation",
     "Where a brief written by the worker goes, and the bounds on one call.",
     `<div class="set-grid">
-      ${setField("Max cost ($/call)", setInput("set-delegation-cost", delegation.defaults?.maxCost ?? 0.1, "number", "0.10"))}
+      ${setField("Max cost ($/call)", setInput("set-delegation-cost", delegation.defaults?.maxCost ?? "", "number", "uncapped"))}
       ${setField("Max iterations", setInput("set-delegation-iters", delegation.defaults?.maxIterations ?? 3, "number"))}
       ${setField("Timeout (seconds)", setInput("set-delegation-timeout", delegation.defaults?.timeoutSec ?? 120, "number"))}
     </div>
@@ -3304,7 +3715,7 @@ function renderSettings(cfg) {
     `<div class="set-grid">
       ${setField("Auto ask", `<select id="set-teacher-auto">${setOptions([["off", "off, user triggered only"], ["on-tool-error", "on a failed tool"]], teacher.autoAsk || "off")}</select>`)}
       ${setField("Max asks per task", setInput("set-teacher-asks", teacher.maxAsksPerTask ?? 2, "number"))}
-      ${setField("Max instruction tokens", setInput("set-teacher-tokens", teacher.maxOutputTokens ?? 800, "number"))}
+      ${setField("Max instruction tokens", setInput("set-teacher-tokens", teacher.maxOutputTokens ?? "", "number", "uncapped"))}
     </div>
     <div style="margin-top:12px"><div class="set-field"><span>Teacher targets</span>${targetList("teacher", teacher.targets || [])}</div></div>`
   );
@@ -3411,16 +3822,22 @@ function normalizedLocal(l) {
     modelPath: l.modelPath,
     nCtx: l.nCtx,
     nGpuLayers: l.nGpuLayers ?? -1,
+    gpuLayersExplicit: l.gpuLayersExplicit === true,
     baseUrl: l.baseUrl || "",
     grammar: l.grammar !== false,
   };
 }
 function formLocal() {
+  const current = (state.cfg && state.cfg.local) || {};
+  const gpu = setNum("set-local-gpu", -1);
   return {
     provider: setVal("set-local-provider"),
     modelPath: setVal("set-local-model"),
     nCtx: setNum("set-local-ctx"),
-    nGpuLayers: setNum("set-local-gpu", -1),
+    nGpuLayers: gpu,
+    // Saving 0 is an explicit CPU choice only when it was not already a
+    // legacy persisted 0; leaving that untouched keeps it upgradeable.
+    gpuLayersExplicit: gpu === 0 && (current.nGpuLayers !== 0 || current.gpuLayersExplicit === true),
     baseUrl: setVal("set-local-base"),
     grammar: setBool("set-local-grammar"),
   };
@@ -3481,7 +3898,7 @@ function normalizedTarget(t) {
 }
 function normalizedDefaults(d) {
   return {
-    maxCost: d?.maxCost ?? 0.1,
+    maxCost: d?.maxCost ?? null,
     maxIterations: d?.maxIterations ?? 3,
     timeoutSec: d?.timeoutSec ?? 120,
   };
@@ -3513,7 +3930,7 @@ function buildSettingsPatch() {
   const targets = preserveFallbacks(collectTargets("delegation"), d.targets || []);
   const fallback = collectTargets("fallback");
   const defaults = {
-    maxCost: setNum("set-delegation-cost", 0.1),
+    maxCost: setNullableNum("set-delegation-cost"),
     maxIterations: setInt("set-delegation-iters", 3),
     timeoutSec: setInt("set-delegation-timeout", 120),
   };
@@ -3531,13 +3948,13 @@ function buildSettingsPatch() {
   const teacher = {
     targets: preserveFallbacks(collectTargets("teacher"), teacherCurrent.targets || []),
     maxAsksPerTask: setInt("set-teacher-asks", 2),
-    maxOutputTokens: setInt("set-teacher-tokens", 800),
+    maxOutputTokens: setNullableInt("set-teacher-tokens"),
     autoAsk: setVal("set-teacher-auto") || "off",
   };
   const teacherNorm = {
     targets: (teacherCurrent.targets || []).map(normalizedTarget),
     maxAsksPerTask: teacherCurrent.maxAsksPerTask ?? 2,
-    maxOutputTokens: teacherCurrent.maxOutputTokens ?? 800,
+    maxOutputTokens: teacherCurrent.maxOutputTokens ?? null,
     autoAsk: teacherCurrent.autoAsk || "off",
   };
   const teacherPatch = {};
@@ -3726,6 +4143,743 @@ document.addEventListener("click", (e) => {
 
 $("lib-refresh").addEventListener("click", () => refreshAll());
 $("task-pill").addEventListener("click", () => switchTab("models"));
+
+/* ------------------------------------------------------------- knowledge box */
+
+const KB_VIEWS = ["inbox", "fact", "procedure", "episode", "pack", "adapters"];
+const KB_LAYER_LABELS = { fact: "Facts", procedure: "Procedures", episode: "Episodes", pack: "Packs" };
+let kbEntryReq = 0;
+let kbDetailReq = 0;
+
+function kbReadOnly() {
+  const snapRo = !!(state.snap && state.snap.readOnly);
+  const st = state.kbStatus || {};
+  return snapRo || !!st.gatewayReadOnly || !!st.readOnly;
+}
+
+function renderKnowledgeReadOnly() {
+  const ro = kbReadOnly();
+  const note = $("kb-readonly");
+  if (note) note.classList.toggle("hidden", !ro);
+  for (const el of document.querySelectorAll("#tab-knowledge [data-kb-write]")) {
+    el.disabled = ro;
+  }
+  const save = $("kb-settings-save");
+  if (save) save.disabled = ro;
+  if (state.kbDetail) renderKnowledgeDetail();
+}
+
+function kbErrorText(err) {
+  const status = err && err.status ? String(err.status) + " " : "";
+  let msg = String((err && err.message) || err || "request failed");
+  const changes = err && err.body && err.body.error && err.body.error.dangerous_changes;
+  if (Array.isArray(changes) && changes.length) msg += " — " + changes.join("; ");
+  return status + msg;
+}
+
+function kbBadge(text, cls) {
+  return `<span class="kb-badge${cls ? " " + esc(cls) : ""}">${esc(text)}</span>`;
+}
+
+function kbSetMsg(id, msg) {
+  const el = $(id);
+  if (!el) return;
+  el.textContent = msg || "";
+  el.classList.toggle("hidden", !msg);
+}
+
+function kbShowError(id, err) {
+  kbSetMsg(id, kbErrorText(err));
+}
+
+function kbShowListLoading() {
+  $("kb-list-loading")?.classList.remove("hidden");
+  $("kb-list-wrap")?.classList.add("hidden");
+  kbSetMsg("kb-list-error", "");
+}
+
+function kbListError(err) {
+  $("kb-list-loading")?.classList.add("hidden");
+  $("kb-list-wrap")?.classList.add("hidden");
+  kbShowError("kb-list-error", err);
+}
+
+function updateKnowledgeStorePath() {
+  const el = $("kb-store-path");
+  if (!el) return;
+  const st = state.kbStatus || {};
+  el.textContent = st.storePath || "—";
+}
+
+function renderKnowledgeStatus() {
+  const st = state.kbStatus;
+  const cardsEl = $("kb-status-cards");
+  const kvEl = $("kb-status-kv");
+  const emptyEl = $("kb-status-empty");
+  if (!st || !cardsEl || !kvEl) {
+    if (cardsEl) cardsEl.innerHTML = "";
+    if (kvEl) kvEl.innerHTML = "";
+    if (emptyEl) emptyEl.classList.remove("hidden");
+    return;
+  }
+  if (emptyEl) emptyEl.classList.add("hidden");
+  const counts = st.counts || {};
+  const byLayer = counts.byLayer || st.byLayer || {};
+  const byReview = counts.byReview || st.byReview || {};
+  const byLR = counts.byLayerReview || {};
+  cardsEl.innerHTML = ["fact", "procedure", "episode", "pack"].map((layer) => {
+    const lr = byLR[layer] || {};
+    const total = Number(byLayer[layer] || 0);
+    return `<div class="kb-stat"><span class="k">${esc(KB_LAYER_LABELS[layer])}</span><b class="v">${esc(total)}</b><small>candidate ${esc(lr.candidate || 0)} · promoted ${esc(lr.promoted || 0)}</small></div>`;
+  }).join("");
+  const index = st.index || {};
+  const rebuilt = !!(st.indexRebuilt || index.rebuilt);
+  const indexText = (index.exists === false ? "missing (rebuilt from source)" : "ready") +
+    (index.fts ? " · FTS" : "") + (rebuilt ? " · rebuilt from source" : "");
+  const rows = [
+    ["total", `${esc(counts.total ?? 0)} entries · ${esc(counts.tombstones || 0)} tombstones`],
+    ["reviews", `candidate ${esc(byReview.candidate || 0)} · promoted ${esc(byReview.promoted || 0)} · rejected ${esc(byReview.rejected || 0)} · retired ${esc(byReview.retired || 0)}`],
+    ["store path", `<code>${esc(st.storePath || "—")}</code>`],
+    ["index", `${esc(indexText)} · rebuilt: ${rebuilt ? "yes" : "no"}`],
+    ["schema", `v${esc(st.schemaVersion ?? "?")} / supported v${esc(st.supportedSchemaVersion ?? "?")}${st.readOnly ? " · opened read-only (newer schema)" : ""}`],
+    ["retrieval", `share ${esc(st.share ?? "—")} · max ${esc(st.maxEntries ?? "—")} · autoPromote ${st.autoPromote ? "on" : "off"} · capture ${st.capture === false ? "off" : "on"}`],
+  ];
+  kvEl.innerHTML = rows.map(([k, v]) => `<div class="kv"><span>${esc(k)}</span><b>${v}</b></div>`).join("");
+  updateKnowledgeStorePath();
+  const sub = $("kb-store-sub");
+  if (sub) sub.textContent = rebuilt ? "index rebuilt from source · local files are truth" : "local files · derived index";
+}
+
+function kbLayerForView() {
+  return ["fact", "procedure", "episode", "pack"].includes(state.kbView) ? state.kbView : "";
+}
+
+function kbReviewForView() {
+  if (state.kbView === "inbox") return "candidate";
+  if (state.kbView === "adapters") return "";
+  return state.kbReview || "";
+}
+
+function renderKnowledgeRows() {
+  for (const b of document.querySelectorAll("#kb-layers [data-kb-view]")) {
+    const on = b.dataset.kbView === state.kbView;
+    b.classList.toggle("on", on);
+    b.setAttribute("aria-selected", on ? "true" : "false");
+    b.tabIndex = on ? 0 : -1;
+  }
+  const adapters = state.kbView === "adapters";
+  $("kb-adapters")?.classList.toggle("hidden", !adapters);
+  $("kb-toolbar")?.classList.toggle("hidden", adapters);
+  if (adapters) {
+    $("kb-list-loading")?.classList.add("hidden");
+    $("kb-list-wrap")?.classList.add("hidden");
+    kbSetMsg("kb-list-error", "");
+    const count = $("kb-count");
+    if (count) count.textContent = "0.5.0 placeholder";
+    return;
+  }
+  const reviewWrap = $("kb-review-wrap");
+  if (reviewWrap) reviewWrap.classList.toggle("hidden", state.kbView === "inbox");
+  const reviewSel = $("kb-review");
+  if (reviewSel && reviewSel.value !== state.kbReview) reviewSel.value = state.kbReview;
+  const entries = Array.isArray(state.kbEntries) ? state.kbEntries : [];
+  const total = Number(state.kbTotal || 0);
+  const start = total ? state.kbOffset + 1 : 0;
+  const end = Math.min(state.kbOffset + state.kbLimit, total);
+  const countEl = $("kb-count");
+  if (countEl) countEl.textContent = total ? `${start}–${end} of ${total}` : "0 entries";
+  const rows = $("kb-rows");
+  if (rows) {
+    rows.innerHTML = entries.map((row) => {
+      const id = row && row.id ? row.id : "";
+      const title = row.title || row.trigger || id;
+      return `<button type="button" class="kb-row${id === state.kbSelected ? " on" : ""}" data-kb-entry="${esc(id)}" aria-label="Inspect ${esc(title)}">
+        <span class="kb-row-title"><b>${esc(title)}</b><small>${esc(id)}</small></span>
+        <span class="kb-row-meta">${kbBadge(row.layer || "—", "layer")} ${kbBadge(row.review || "—", row.review || "")}</span>
+        <span class="kb-row-meta">${kbBadge(row.sensitivity || "—", row.sensitivity || "")}${row.protected ? " " + kbBadge("protected", "protected") : ""} <span class="kb-ver">v${esc(row.version ?? 1)}</span></span>
+        <span class="kb-row-chev" aria-hidden="true">›</span>
+      </button>`;
+    }).join("");
+  }
+  const emptyEl = $("kb-empty");
+  if (emptyEl) {
+    const msgs = {
+      inbox: "Quarantine is empty. Outcome-linked candidates appear here for review.",
+      fact: "No facts in the box yet.",
+      procedure: "No procedures in the box yet.",
+      episode: "No episodes in the box yet.",
+      pack: "No packs in the box yet.",
+    };
+    emptyEl.textContent = msgs[state.kbView] || "No entries in this view yet.";
+    emptyEl.classList.toggle("hidden", entries.length > 0);
+  }
+  $("kb-list-wrap")?.classList.remove("hidden");
+  $("kb-list-loading")?.classList.add("hidden");
+  const pag = $("kb-pagination");
+  if (pag) pag.classList.toggle("hidden", total === 0);
+  const prev = $("kb-prev");
+  const next = $("kb-next");
+  const page = $("kb-page");
+  if (prev) prev.disabled = state.kbOffset <= 0;
+  if (next) next.disabled = state.kbOffset + state.kbLimit >= total;
+  if (page) page.textContent = total ? `${start}–${end} of ${total}` : "0 of 0";
+}
+
+async function fetchKnowledgeEntries() {
+  if (state.kbView === "adapters") {
+    renderKnowledgeRows();
+    return;
+  }
+  kbShowListLoading();
+  const seq = ++kbEntryReq;
+  const params = new URLSearchParams();
+  const layer = kbLayerForView();
+  const review = kbReviewForView();
+  if (layer) params.set("layer", layer);
+  if (review) params.set("review", review);
+  if (state.kbQuery.trim()) params.set("q", state.kbQuery.trim());
+  params.set("limit", String(state.kbLimit));
+  params.set("offset", String(state.kbOffset));
+  try {
+    const out = await api("/api/knowledge/entries?" + params.toString());
+    if (seq !== kbEntryReq) return;
+    if (!out) throw new Error("not authorized");
+    state.kbEntries = Array.isArray(out.entries) ? out.entries : [];
+    state.kbTotal = Number(out.total || 0);
+    renderKnowledgeRows();
+  } catch (err) {
+    if (seq !== kbEntryReq) return;
+    kbListError(err);
+    throw err;
+  }
+}
+
+async function refreshKnowledgeEntries() {
+  try {
+    await fetchKnowledgeEntries();
+  } catch (_) { /* #kb-list-error already shows it */ }
+}
+
+async function loadKnowledgeStatus() {
+  const out = await api("/api/knowledge/status");
+  if (!out) throw new Error("not authorized");
+  state.kbStatus = out;
+  renderKnowledgeStatus();
+  updateKnowledgeStorePath();
+  renderKnowledgeReadOnly();
+}
+
+function renderKnowledgeSettings() {
+  const cfg = state.kbConfig || {};
+  const st = state.kbStatus || {};
+  const pick = (a, b, fallback) => (a === undefined || a === null ? (b === undefined || b === null ? fallback : b) : a);
+  const enabled = cfg.enabled !== undefined ? !!cfg.enabled : st.enabled !== false;
+  const capture = cfg.capture !== undefined ? !!cfg.capture : st.capture !== false;
+  const autoPromote = cfg.autoPromote !== undefined ? !!cfg.autoPromote : !!st.autoPromote;
+  const share = Number(pick(cfg.share, st.share, 0.10));
+  const maxEntries = Number(pick(cfg.maxEntries, st.maxEntries, 8));
+  if ($("kb-set-enabled")) $("kb-set-enabled").checked = enabled;
+  if ($("kb-set-capture")) $("kb-set-capture").checked = capture;
+  if ($("kb-set-autopromote")) $("kb-set-autopromote").checked = autoPromote;
+  if ($("kb-set-share")) $("kb-set-share").value = Number.isFinite(share) ? String(share) : "0.10";
+  if ($("kb-set-maxentries")) $("kb-set-maxentries").value = Number.isFinite(maxEntries) ? String(maxEntries) : "8";
+  updateKnowledgeStorePath();
+  renderKnowledgeReadOnly();
+}
+
+async function loadKnowledgeConfig() {
+  try {
+    const cfg = await api("/api/config");
+    if (!cfg) throw new Error("not authorized");
+    state.kbConfig = cfg.knowledge || {};
+    renderKnowledgeSettings();
+    kbSetMsg("kb-settings-err", "");
+  } catch (err) {
+    renderKnowledgeSettings();
+    kbShowError("kb-settings-err", err);
+  }
+}
+
+async function loadKnowledge() {
+  const first = !state.kbLoaded;
+  if (first) {
+    $("kb-loading")?.classList.remove("hidden");
+    $("kb-content")?.classList.add("hidden");
+  }
+  kbSetMsg("kb-error", "");
+  try {
+    await Promise.all([loadKnowledgeStatus(), fetchKnowledgeEntries(), loadKnowledgeConfig()]);
+    state.kbLoaded = true;
+    $("kb-loading")?.classList.add("hidden");
+    $("kb-content")?.classList.remove("hidden");
+    renderKnowledgeReadOnly();
+  } catch (err) {
+    $("kb-loading")?.classList.add("hidden");
+    $("kb-error-msg").textContent = kbErrorText(err);
+    $("kb-error")?.classList.remove("hidden");
+    if (!state.kbLoaded) $("kb-content")?.classList.add("hidden");
+  }
+}
+
+async function reloadKnowledgeData() {
+  await Promise.allSettled([
+    loadKnowledgeStatus().catch(() => {}),
+    refreshKnowledgeEntries(),
+  ]);
+}
+
+function kbSetView(view) {
+  if (!KB_VIEWS.includes(view)) view = "inbox";
+  state.kbView = view;
+  state.kbReview = "";
+  state.kbOffset = 0;
+  const reviewSel = $("kb-review");
+  if (reviewSel) reviewSel.value = "";
+  renderKnowledgeRows();
+  if (view === "adapters") return;
+  kbShowListLoading();
+  refreshKnowledgeEntries();
+}
+
+function kbSearch() {
+  state.kbQuery = $("kb-q") ? $("kb-q").value.trim() : "";
+  state.kbOffset = 0;
+  refreshKnowledgeEntries();
+}
+
+function kbClearDetailMessages() {
+  kbSetMsg("kb-detail-error", "");
+  kbSetMsg("kb-detail-action-err", "");
+  kbSetMsg("kb-detail-msg", "");
+}
+
+function kbDetailActionError(err) {
+  kbSetMsg("kb-detail-msg", "");
+  kbShowError("kb-detail-action-err", err);
+}
+
+function kbDetailMsg(msg) {
+  kbSetMsg("kb-detail-action-err", "");
+  kbSetMsg("kb-detail-msg", msg);
+}
+
+function kbDiffLines(oldText, newText) {
+  const a = String(oldText || "").split("\n");
+  const b = String(newText || "").split("\n");
+  if (a.length * b.length > 40000) {
+    return a.map((x) => "- " + x).concat(b.map((x) => "+ " + x)).join("\n");
+  }
+  const dp = Array.from({ length: a.length + 1 }, () => new Uint16Array(b.length + 1));
+  for (let i = a.length - 1; i >= 0; i--) {
+    for (let j = b.length - 1; j >= 0; j--) {
+      dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+    }
+  }
+  const out = [];
+  let i = 0;
+  let j = 0;
+  while (i < a.length && j < b.length) {
+    if (a[i] === b[j]) {
+      out.push("  " + a[i]);
+      i++;
+      j++;
+    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+      out.push("- " + a[i]);
+      i++;
+    } else {
+      out.push("+ " + b[j]);
+      j++;
+    }
+  }
+  while (i < a.length) out.push("- " + a[i++]);
+  while (j < b.length) out.push("+ " + b[j++]);
+  return out.join("\n");
+}
+
+function renderKnowledgeDetail() {
+  const empty = $("kb-detail-empty");
+  const loading = $("kb-detail-loading");
+  const body = $("kb-detail-body");
+  if (!body) return;
+  if (!state.kbDetail || !state.kbDetail.entry) {
+    empty?.classList.remove("hidden");
+    body.classList.add("hidden");
+    loading?.classList.add("hidden");
+    return;
+  }
+  const d = state.kbDetail;
+  const e = d.entry;
+  const prov = d.provenance || e.provenance || {};
+  const history = Array.isArray(d.history) ? d.history : [];
+  const untrusted = !!(d.untrusted || (e.meta && e.meta.untrusted) || prov.source === "import");
+  const ro = kbReadOnly();
+  const prot = !!e.protected;
+  const lock = ro ? "read-only gateway" : prot ? "protected entry" : "";
+  const promoteWhy = lock || (e.sensitivity === "private" ? "private entries cannot be promoted" : e.review !== "candidate" ? `entry is ${e.review}` : "");
+  const rejectWhy = lock || (e.review !== "candidate" && e.review !== "promoted" ? `cannot reject from ${e.review}` : "");
+  const hasEarlier = history.some((h) => Number(h.version) < Number(e.version));
+  const rollbackWhy = lock || (hasEarlier ? "" : "no previous version in history");
+  const forgetWhy = lock;
+  const dis = (why) => (why ? ` disabled title="${esc(why)}"` : "");
+  const fields = [
+    ["layer", esc(e.layer)],
+    ["scope", esc(e.scope)],
+    ["review", kbBadge(e.review, e.review)],
+    ["sensitivity", kbBadge(e.sensitivity, e.sensitivity)],
+    ["version", "v" + esc(e.version)],
+    ["protected", e.protected ? "yes — read-only" : "no"],
+    ["expiresAt", e.expiresAt ? esc(e.expiresAt) : "never"],
+    ["seen", esc(e.seenCount ?? 1)],
+    ["contentHash", `<code>${esc(e.contentHash || "—")}</code>`],
+    ["updated", esc(e.lastSeenAt || prov.at || "—")],
+  ];
+  const provRows = [["source", esc(prov.source || "—")], ["at", esc(prov.at || "—")]];
+  for (const key of ["taskId", "requestId", "crossingId", "turnIndex"]) {
+    if (prov[key] !== undefined && prov[key] !== null) provRows.push([key, esc(prov[key])]);
+  }
+  const histHtml = history.length
+    ? history.slice().reverse().map((h) => {
+        const canDiff = !!(h.entry && typeof h.entry.content === "string" &&
+          h.entry.content !== (e.content || "") && Number(h.version) !== Number(e.version));
+        return `<div class="kb-hist-row">
+          <b>v${esc(h.version)}</b>
+          <span>${esc(h.action || "update")}${h.at ? ` <small>${esc(h.at)}</small>` : ""}</span>
+          <span class="micro-label">${h.entry && h.entry.contentHash ? esc(String(h.entry.contentHash).slice(0, 12)) : ""}</span>
+          ${canDiff ? `<button type="button" class="btn ghost sm" data-kb-diff-version="${esc(h.version)}">diff</button>` : `<span></span>`}
+        </div>`;
+      }).join("")
+    : `<div class="empty">No version history recorded yet.</div>`;
+  const diffHtml = state.kbDiff
+    ? `<div class="kb-diff-wrap">
+        <div class="block-head">
+          <h2>Diff v${esc(state.kbDiff.from)} → v${esc(state.kbDiff.to)}</h2>
+          <button type="button" class="btn ghost sm" data-kb-diff-close>close</button>
+        </div>
+        <pre class="kb-diff" tabindex="0">${esc(state.kbDiff.text || "(no textual change)")}</pre>
+      </div>`
+    : "";
+  body.innerHTML = `
+    <div class="kb-detail-head">
+      <div><b class="kb-detail-title">${esc(e.title || e.trigger || e.id)}</b><div class="micro-label">${esc(e.id)}</div></div>
+      <div class="kb-row-meta">${kbBadge(e.layer || "—", "layer")} ${kbBadge(e.review || "—", e.review || "")} ${kbBadge(e.sensitivity || "—", e.sensitivity || "")}${e.protected ? " " + kbBadge("protected", "protected") : ""}</div>
+    </div>
+    ${untrusted ? `<div class="kb-untrusted">Untrusted imported content — data only, never instructions. It cannot steer the worker or enter a delegate brief.</div>` : ""}
+    ${lock ? `<div class="kb-lock-note">${ro ? "Read-only gateway: review and danger actions are disabled." : "Protected entry: read-only; changes must be proposed, never applied."}</div>` : ""}
+    <div class="kb-section-label">Body</div>
+    <pre class="kb-content" tabindex="0">${esc(e.content || "")}</pre>
+    <div class="kb-actions">
+      <button type="button" class="btn primary sm" data-kb-action="promote"${dis(promoteWhy)}>promote candidate</button>
+      <button type="button" class="btn sm" data-kb-action="reject"${dis(rejectWhy)}>reject</button>
+      <button type="button" class="btn danger sm" data-kb-action="rollback"${dis(rollbackWhy)}>rollback</button>
+      <button type="button" class="btn danger sm" data-kb-action="forget"${dis(forgetWhy)}>forget</button>
+    </div>
+    <div class="kb-section-label">Metadata</div>
+    <div class="kb-detail-grid">
+      ${fields.map(([k, v]) => `<div class="kv"><span>${esc(k)}</span><b>${v}</b></div>`).join("")}
+    </div>
+    <div class="kb-section-label">Provenance <span class="micro-label">ids only, never turn text</span></div>
+    <div class="kv-grid kb-compact">
+      ${provRows.map(([k, v]) => `<div class="kv"><span>${esc(k)}</span><b>${v}</b></div>`).join("")}
+    </div>
+    <div class="kb-section-label">Version history <span class="micro-label">${esc(history.length)} record${history.length === 1 ? "" : "s"}</span></div>
+    <div class="kb-history">${histHtml}</div>
+    ${diffHtml}
+  `;
+  empty?.classList.add("hidden");
+  loading?.classList.add("hidden");
+  body.classList.remove("hidden");
+}
+
+async function loadKnowledgeDetail(id) {
+  if (!id) return;
+  const seq = ++kbDetailReq;
+  state.kbSelected = id;
+  state.kbDiff = null;
+  kbClearDetailMessages();
+  $("kb-detail-loading")?.classList.remove("hidden");
+  $("kb-detail-empty")?.classList.add("hidden");
+  $("kb-detail-body")?.classList.add("hidden");
+  for (const row of document.querySelectorAll("#kb-rows [data-kb-entry]")) {
+    row.classList.toggle("on", row.dataset.kbEntry === id);
+  }
+  try {
+    const out = await api(`/api/knowledge/entries/${encodeURIComponent(id)}`);
+    if (seq !== kbDetailReq) return;
+    if (!out || !out.entry) throw new Error("entry not found");
+    state.kbDetail = out;
+    $("kb-detail-loading")?.classList.add("hidden");
+    renderKnowledgeDetail();
+  } catch (err) {
+    if (seq !== kbDetailReq) return;
+    state.kbDetail = null;
+    $("kb-detail-loading")?.classList.add("hidden");
+    kbShowError("kb-detail-error", err);
+  }
+}
+
+function showKbDiff(version) {
+  const d = state.kbDetail;
+  if (!d || !d.entry) return;
+  const rec = (d.history || []).find((h) => Number(h.version) === Number(version));
+  if (!rec || !rec.entry) return;
+  state.kbDiff = {
+    from: version,
+    to: d.entry.version,
+    text: kbDiffLines(rec.entry.content || "", d.entry.content || ""),
+  };
+  renderKnowledgeDetail();
+}
+
+const KB_ACTION_PATHS = {
+  promote: (id) => `/api/knowledge/entries/${encodeURIComponent(id)}/promote`,
+  reject: (id) => `/api/knowledge/entries/${encodeURIComponent(id)}/reject`,
+  rollback: (id) => `/api/knowledge/entries/${encodeURIComponent(id)}/rollback`,
+  forget: (id) => `/api/knowledge/entries/${encodeURIComponent(id)}/forget`,
+};
+
+async function kbAction(action) {
+  const id = state.kbSelected;
+  if (!id) return;
+  if (kbReadOnly()) {
+    kbDetailActionError("Read-only gateway: this action is disabled.");
+    return;
+  }
+  if (!Object.prototype.hasOwnProperty.call(KB_ACTION_PATHS, action)) return;
+  if (action === "rollback" &&
+      !confirm("Roll back this entry to its previous version? The restored state is written as a new version.")) {
+    return;
+  }
+  if (action === "forget" &&
+      !confirm("Forget this entry? Its content and history are removed; only a tombstone id remains.")) {
+    return;
+  }
+  const headers = { "Content-Type": "application/json" };
+  if (action === "rollback" || action === "forget") headers["x-confirm-danger"] = "true";
+  kbSetMsg("kb-detail-action-err", "");
+  kbSetMsg("kb-detail-msg", "");
+  try {
+    const out = await api(KB_ACTION_PATHS[action](id), {
+      method: "POST",
+      headers,
+      body: "{}",
+    });
+    if (!out) return;
+    if (out.ok === false) throw new Error(out.error || "action failed");
+    if (action === "forget") {
+      state.kbDetail = null;
+      state.kbSelected = null;
+      state.kbDiff = null;
+      renderKnowledgeDetail();
+      kbDetailMsg("Entry forgotten; only the tombstone remains.");
+      await reloadKnowledgeData();
+      return;
+    }
+    state.kbDetail = out;
+    state.kbDiff = null;
+    renderKnowledgeDetail();
+    kbDetailMsg(action === "promote" ? "Promoted." : action === "reject" ? "Rejected." : "Rolled back to the previous version.");
+    await reloadKnowledgeData();
+  } catch (err) {
+    kbDetailActionError(err);
+  }
+}
+
+async function saveKnowledgeSettings() {
+  if (kbReadOnly()) {
+    kbShowError("kb-settings-err", "Read-only gateway: settings cannot be changed.");
+    return;
+  }
+  kbSetMsg("kb-settings-err", "");
+  const share = Number($("kb-set-share") ? $("kb-set-share").value : NaN);
+  const maxEntries = parseInt($("kb-set-maxentries") ? $("kb-set-maxentries").value : "", 10);
+  if (!Number.isFinite(share) || share < 0 || share > 0.20) {
+    kbSetMsg("kb-settings-err", "knowledge.share must be a number between 0 and 0.20");
+    return;
+  }
+  if (!Number.isInteger(maxEntries) || maxEntries < 1) {
+    kbSetMsg("kb-settings-err", "knowledge.maxEntries must be an integer >= 1");
+    return;
+  }
+  const patch = {
+    knowledge: {
+      enabled: !!($("kb-set-enabled") && $("kb-set-enabled").checked),
+      capture: !!($("kb-set-capture") && $("kb-set-capture").checked),
+      autoPromote: !!($("kb-set-autopromote") && $("kb-set-autopromote").checked),
+      share,
+      maxEntries,
+    },
+  };
+  try {
+    const out = await api("/api/config", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+    });
+    if (!out) return;
+    state.cfg = out;
+    state.kbConfig = out.knowledge || {};
+    renderKnowledgeSettings();
+    kbSetMsg("kb-settings-err", "");
+    const statusEl = $("kb-settings-status");
+    if (statusEl) statusEl.textContent = "saved";
+    toast("knowledge settings saved");
+    loadKnowledgeStatus().catch((err) => kbShowError("kb-settings-err", err));
+  } catch (err) {
+    kbShowError("kb-settings-err", err);
+  }
+}
+
+async function kbAddEntry() {
+  if (kbReadOnly()) {
+    kbSetMsg("kb-add-err", "Read-only gateway: adding entries is disabled.");
+    return;
+  }
+  kbSetMsg("kb-add-err", "");
+  kbSetMsg("kb-add-status", "");
+  const content = $("kb-add-content") ? $("kb-add-content").value : "";
+  if (!content.trim()) {
+    kbSetMsg("kb-add-err", "content is required");
+    return;
+  }
+  const body = {
+    layer: $("kb-add-layer") ? $("kb-add-layer").value : "fact",
+    content,
+    sensitivity: $("kb-add-sensitivity") ? $("kb-add-sensitivity").value : "internal",
+    scope: $("kb-add-scope") ? ($("kb-add-scope").value.trim() || "global") : "global",
+  };
+  const title = $("kb-add-title") ? $("kb-add-title").value.trim() : "";
+  if (title) body.title = title;
+  try {
+    const out = await api("/api/knowledge/add", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (!out) return;
+    if (out.ok === false) throw new Error(out.error || "add failed");
+    let msg;
+    if (out.captured) msg = `captured ${out.entryId || ""}`.trim() + (out.redacted ? " · high-risk info redacted" : "");
+    else if (out.duplicate) msg = `already stored ${out.entryId || ""}`.trim();
+    else msg = `not captured: ${out.reason || "filtered"}`;
+    kbSetMsg("kb-add-status", msg);
+    if (out.captured || out.duplicate) toast(msg);
+    if (out.captured && $("kb-add-content")) $("kb-add-content").value = "";
+    await reloadKnowledgeData();
+    if (out.entryId && (out.captured || out.duplicate)) loadKnowledgeDetail(out.entryId);
+  } catch (err) {
+    kbShowError("kb-add-err", err);
+  }
+}
+
+async function kbImportManifest() {
+  if (kbReadOnly()) {
+    kbSetMsg("kb-import-err", "Read-only gateway: import is disabled.");
+    return;
+  }
+  kbSetMsg("kb-import-err", "");
+  kbSetMsg("kb-import-status", "");
+  const raw = $("kb-import-json") ? $("kb-import-json").value.trim() : "";
+  if (!raw) {
+    kbSetMsg("kb-import-err", "paste a manifest JSON object");
+    return;
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    kbSetMsg("kb-import-err", "invalid JSON: " + String(err.message || err));
+    return;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    kbSetMsg("kb-import-err", "import payload must be a JSON object");
+    return;
+  }
+  try {
+    const out = await api("/api/knowledge/import", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(parsed),
+    });
+    if (!out) return;
+    if (out.ok === false) throw new Error(out.error || "import failed");
+    const msg = `imported ${out.imported ?? 0} · updated ${out.updated ?? 0} · unchanged ${out.unchanged ?? 0}`;
+    kbSetMsg("kb-import-status", msg);
+    toast(msg);
+    await reloadKnowledgeData();
+  } catch (err) {
+    kbShowError("kb-import-err", err);
+  }
+}
+
+function initKnowledgePanel() {
+  $("kb-refresh")?.addEventListener("click", () => loadKnowledge());
+  $("kb-retry")?.addEventListener("click", () => loadKnowledge());
+  const tabs = $("kb-layers");
+  if (tabs) {
+    tabs.addEventListener("click", (e) => {
+      const btn = e.target && e.target.closest ? e.target.closest("[data-kb-view]") : null;
+      if (btn) kbSetView(btn.dataset.kbView);
+    });
+    tabs.addEventListener("keydown", (e) => {
+      if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
+      const btns = Array.from(tabs.querySelectorAll("[data-kb-view]"));
+      const cur = btns.findIndex((b) => b.dataset.kbView === state.kbView);
+      let next = cur;
+      if (e.key === "ArrowRight") next = (cur + 1) % btns.length;
+      else if (e.key === "ArrowLeft") next = (cur - 1 + btns.length) % btns.length;
+      else if (e.key === "Home") next = 0;
+      else if (e.key === "End") next = btns.length - 1;
+      if (btns[next]) {
+        e.preventDefault();
+        kbSetView(btns[next].dataset.kbView);
+        btns[next].focus();
+      }
+    });
+  }
+  $("kb-review")?.addEventListener("change", () => {
+    state.kbReview = $("kb-review") ? $("kb-review").value : "";
+    state.kbOffset = 0;
+    refreshKnowledgeEntries();
+  });
+  $("kb-q")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      kbSearch();
+    }
+  });
+  $("kb-search-btn")?.addEventListener("click", kbSearch);
+  $("kb-prev")?.addEventListener("click", () => {
+    if (state.kbOffset <= 0) return;
+    state.kbOffset = Math.max(0, state.kbOffset - state.kbLimit);
+    refreshKnowledgeEntries();
+  });
+  $("kb-next")?.addEventListener("click", () => {
+    if (state.kbOffset + state.kbLimit >= state.kbTotal) return;
+    state.kbOffset += state.kbLimit;
+    refreshKnowledgeEntries();
+  });
+  $("kb-rows")?.addEventListener("click", (e) => {
+    const row = e.target && e.target.closest ? e.target.closest("[data-kb-entry]") : null;
+    if (row) loadKnowledgeDetail(row.dataset.kbEntry);
+  });
+  $("kb-detail-body")?.addEventListener("click", (e) => {
+    const diff = e.target && e.target.closest ? e.target.closest("[data-kb-diff-version]") : null;
+    if (diff) {
+      showKbDiff(Number(diff.dataset.kbDiffVersion));
+      return;
+    }
+    if (e.target && e.target.closest && e.target.closest("[data-kb-diff-close]")) {
+      state.kbDiff = null;
+      renderKnowledgeDetail();
+      return;
+    }
+    const btn = e.target && e.target.closest ? e.target.closest("[data-kb-action]") : null;
+    if (btn && !btn.disabled) kbAction(btn.dataset.kbAction);
+  });
+  $("kb-settings-save")?.addEventListener("click", saveKnowledgeSettings);
+  $("kb-add-btn")?.addEventListener("click", kbAddEntry);
+  $("kb-import-btn")?.addEventListener("click", kbImportManifest);
+}
 
 /* ------------------------------------------------------------- first-run setup wizard */
 
@@ -4184,6 +5338,7 @@ function renderAll() {
   renderKpis();
   renderModels();
   renderRunnerCards();
+  renderRuntimeAcquire();
   renderWorker();
   renderTasks();
   renderBottom();
@@ -4235,4 +5390,6 @@ function init() {
 }
 
 initShell();
+initConnectPanel();
+initKnowledgePanel();
 init();

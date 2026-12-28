@@ -16,6 +16,7 @@ import asyncio
 import json
 import os
 import stat
+import sys
 
 import httpx
 import pytest
@@ -243,8 +244,9 @@ def test_the_log_is_owner_only_and_reads_back(tmp_path) -> None:
     )
     log.record(rec)
     path = str(tmp_path / "nested" / "decisions.jsonl")
-    mode = stat.S_IMODE(os.stat(path).st_mode)
-    assert mode == 0o600
+    if sys.platform != "win32":  # Windows chmod has no POSIX mode bits
+        mode = stat.S_IMODE(os.stat(path).st_mode)
+        assert mode == 0o600
     rows = log.read(10)
     assert len(rows) == 1
     assert rows[0]["decision"]["mode"] == "answer"

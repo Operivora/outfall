@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import stat
+import sys
 
 import pytest
 
@@ -59,6 +60,34 @@ def test_cost_estimate_is_none_without_pricing() -> None:
     assert cost_estimate((1.0, 2.0), 1_000_000, 0) == 1.0
 
 
+def test_cost_estimate_is_none_for_an_uncapped_output_bound() -> None:
+    assert cost_estimate((1.0, 2.0), 1_000_000, None) is None
+
+
+def test_uncapped_prepared_record_serialises_null_cap_and_null_costs() -> None:
+    record = CrossingRecord.prepared(
+        task_id="t-uncapped",
+        kind="delegation",
+        attempt=1,
+        provider="openai",
+        model="gpt",
+        reason="a thin brief",
+        task_chars=1000,
+        crossed_chars=100,
+        payload=[{"role": "user", "content": "a thin brief"}],
+        max_output_tokens=None,
+        pricing=(1.0, 2.0),
+    )
+    assert record.max_output_tokens is None
+    assert record.cost_crossed is None and record.cost_full is None
+    data = record.to_dict()
+    assert data["maxOutputTokens"] is None
+    assert data["costCrossed"] is None and data["costFull"] is None
+    result = record.result(ok=True, latency_ms=5).to_dict()
+    assert result["maxOutputTokens"] is None
+    assert result["costCrossed"] is None and result["costFull"] is None
+
+
 @pytest.mark.asyncio
 async def test_the_ledger_is_owner_only_and_readable(tmp_path) -> None:
     path = tmp_path / "crossings.jsonl"
@@ -79,7 +108,8 @@ async def test_the_ledger_is_owner_only_and_readable(tmp_path) -> None:
     await ledger.write(record)
     await ledger.write(record.result(ok=True, latency_ms=5))
 
-    assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+    if sys.platform != "win32":  # Windows chmod has no POSIX mode bits
+        assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
     records = read_crossings(str(path), 10)
     assert [r["event"] for r in records] == ["prepared", "result"]
     assert records[0]["payload"][0]["content"] == "brief"

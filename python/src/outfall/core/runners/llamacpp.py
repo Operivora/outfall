@@ -12,21 +12,281 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import math
+import ntpath
 import os
+import platform
 import re
 import shutil
 import socket
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from urllib.parse import urlparse
 
 import httpx
 
 from outfall.contracts.types import DEFAULT_WORKER_PORT
+from outfall.core.runners.context_plan import normalize_kv_cache_type
 
 DEFAULT_PORT = DEFAULT_WORKER_PORT
 _QUANT_RE = re.compile(r"(q\d+_[a-z0-9_]+|iq\d+_[a-z0-9_]+|f16|f32|bf16)", re.IGNORECASE)
+
+#: Bounds for the runtime library scan beside the binary. Real release trees
+#: are shallow (binary dir, sometimes a `lib/`), and a system install's dir can
+#: hold thousands of unrelated entries — so the walk is depth- and count-capped.
+_MAX_LIBRARY_SCAN_DEPTH = 2
+_MAX_LIBRARY_SCAN_ENTRIES = 2000
+#: Most directories prepended to one loader variable; keeps the child env small.
+_MAX_ENV_DIRS = 8
+#: Bytes read from the end of a llama-server log. Launch diagnostics and the
+#: dashboard tail only ever need the last lines; a multi-GB runaway log must
+#: not be read into memory whole.
+_MAX_LOG_TAIL_BYTES = 256 * 1024
+
+
+def _is_runtime_library(filename: str) -> bool:
+    """A file the llama.cpp loader needs beside the binary on any OS.
+
+    Linux/macOS backend and CUDA runtime libraries (`libggml-*.so*`,
+    `libcudart*.so*`, `libcublas*`, `ggml-*.dylib`), and Windows DLLs (any
+    `*.dll`, which covers `ggml-*.dll` and the cudart/cublas DLLs).
+    """
+    low = filename.lower()
+    if low.endswith(".dll"):
+        return True
+    if low.startswith(("libggml", "ggml-", "libcudart", "cudart", "libcublas", "cublas")):
+        return True
+    return "ggml" in low and (".so" in low or low.endswith(".dylib"))
+
+
+def _dir_has_runtime_library(directory: str) -> bool:
+    try:
+        with os.scandir(directory) as entries:
+            for index, entry in enumerate(entries):
+                if index >= _MAX_LIBRARY_SCAN_ENTRIES:
+                    return False
+                if entry.is_file() and _is_runtime_library(entry.name):
+                    return True
+    except OSError:
+        return False
+    return False
+
+
+def runtime_library_dirs(binary: str) -> list[str]:
+    """Directories under the binary's tree that hold its runtime libraries.
+
+    The binary's own directory is always first (that is where release archives,
+    companion CUDA runtimes and Windows DLLs land). Subdirectories of that tree
+    up to a small depth are scanned for `libggml-*`/`ggml-*`/`libcudart*`/
+    `libcublas*`/`*.dll` files, and a sibling `lib/`/`lib64/` is included when
+    the binary lives in a `bin/` directory. Deterministic, bounded, no writes.
+    """
+    if not binary or not isinstance(binary, str):
+        return []
+    binary_dir = os.path.dirname(os.path.abspath(binary))
+    if not os.path.isdir(binary_dir):
+        return []
+    dirs: list[str] = []
+    seen: set[str] = set()
+
+    def add(directory: str) -> None:
+        real = os.path.realpath(directory)
+        if real not in seen:
+            seen.add(real)
+            dirs.append(directory)
+
+    add(binary_dir)
+    scanned = 0
+    base_depth = binary_dir.rstrip(os.sep).count(os.sep)
+    for dirpath, dirnames, filenames in os.walk(binary_dir):
+        dirnames.sort()
+        depth = dirpath.rstrip(os.sep).count(os.sep) - base_depth
+        if depth >= _MAX_LIBRARY_SCAN_DEPTH:
+            dirnames[:] = []
+        for name in filenames:
+            scanned += 1
+            if scanned > _MAX_LIBRARY_SCAN_ENTRIES:
+                dirnames[:] = []
+                break
+            if _is_runtime_library(name):
+                add(dirpath)
+                break
+        if scanned > _MAX_LIBRARY_SCAN_ENTRIES:
+            break
+    if os.path.basename(binary_dir).lower() == "bin":
+        parent = os.path.dirname(binary_dir)
+        for sibling in ("lib", "lib64"):
+            candidate = os.path.join(parent, sibling)
+            if os.path.isdir(candidate) and _dir_has_runtime_library(candidate):
+                add(candidate)
+    return dirs[:_MAX_ENV_DIRS]
+
+
+def _is_windows_system(system: str) -> bool:
+    """True for `Windows`, `windows*`, and `nt` (os.name form), any case."""
+    name = system.strip().lower()
+    return name == "nt" or name.startswith("win")
+
+
+def _is_macos_system(system: str) -> bool:
+    """True for `Darwin`, `macOS`/`macos`, `osx`, any case."""
+    return system.strip().lower() in ("darwin", "macos", "osx")
+
+
+def _library_path_env(system: str) -> tuple[str, str]:
+    """(env var, separator) the dynamic loader reads on `system`."""
+    if _is_windows_system(system):
+        return "PATH", ";"
+    if _is_macos_system(system):
+        return "DYLD_LIBRARY_PATH", ":"
+    return "LD_LIBRARY_PATH", ":"
+
+
+def build_child_env(
+    binary: str,
+    *,
+    base_env: Mapping[str, str] | None = None,
+    system: str | None = None,
+) -> dict[str, str]:
+    """Environment for the spawned `llama-server` with its library dirs first.
+
+    Prepends the binary directory and any runtime library directories found in
+    its tree to the OS loader variable — `PATH` on Windows, `LD_LIBRARY_PATH`
+    on Linux, `DYLD_LIBRARY_PATH` on macOS — preserving existing entries,
+    deduplicating, and bounding the count. Existing values and the rest of the
+    environment are copied unchanged; no secrets are read or added.
+    """
+    env = dict(os.environ if base_env is None else base_env)
+    if system is None:
+        system = platform.system() or ("Windows" if os.name == "nt" else "Linux")
+    var, sep = _library_path_env(system)
+    dirs = runtime_library_dirs(binary)
+    if not dirs:
+        return env
+    raw_existing = env.get(var, "")
+    existing = [part for part in raw_existing.split(sep) if part]
+    # Same Windows detection as `_library_path_env` (`nt` included), so the
+    # PATH-style separator and the case-insensitive dedupe always agree.
+    casefold = _is_windows_system(system)
+    merged: list[str] = []
+    seen: set[str] = set()
+    for directory in [*dirs, *existing]:
+        key = directory.rstrip("/\\")
+        if casefold:
+            key = key.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        merged.append(directory)
+    env[var] = sep.join(merged)
+    return env
+
+
+def system_binary_hints(
+    *, system: str | None = None, env: Mapping[str, str] | None = None
+) -> tuple[str, ...]:
+    """OS-specific system install locations for `llama-server`.
+
+    Consulted after `OUTFALL_LLAMACPP_BIN` and PATH so a user-managed runtime
+    keeps precedence. Covers package managers whose bin directory a GUI
+    process's PATH often lacks: winget/chocolatey/Program Files on Windows
+    (`llama-server.exe`), Homebrew/MacPorts on macOS, and the standard
+    `/usr/local/bin` + `/usr/bin` locations on Linux.
+    """
+    sysname = system if system is not None else platform.system() or ""
+    environ: Mapping[str, str] = os.environ if env is None else env
+    if _is_windows_system(sysname) or (system is None and os.name == "nt"):
+        program_files = (
+            environ.get("ProgramFiles")
+            or environ.get("PROGRAMFILES")
+            or r"C:\Program Files"
+        )
+        program_files_x86 = (
+            environ.get("ProgramFiles(x86)")
+            or environ.get("PROGRAMFILES(X86)")
+            or r"C:\Program Files (x86)"
+        )
+        program_data = (
+            environ.get("ProgramData") or environ.get("PROGRAMDATA") or r"C:\ProgramData"
+        )
+        local_app_data = environ.get("LOCALAPPDATA") or ntpath.join(
+            os.path.expanduser("~"), "AppData", "Local"
+        )
+        return (
+            ntpath.join(program_files, "llama.cpp", "llama-server.exe"),
+            ntpath.join(
+                program_files, "llama.cpp", "build", "bin", "Release", "llama-server.exe"
+            ),
+            ntpath.join(program_files_x86, "llama.cpp", "llama-server.exe"),
+            ntpath.join(program_data, "chocolatey", "bin", "llama-server.exe"),
+            ntpath.join(
+                program_data, "chocolatey", "lib", "llama.cpp", "tools", "llama-server.exe"
+            ),
+            ntpath.join(local_app_data, "Microsoft", "WinGet", "Links", "llama-server.exe"),
+        )
+    if _is_macos_system(sysname):
+        return (
+            "/opt/homebrew/bin/llama-server",
+            "/usr/local/bin/llama-server",
+            "/opt/local/bin/llama-server",
+        )
+    return (
+        "/usr/local/bin/llama-server",
+        "/usr/bin/llama-server",
+        "/home/linuxbrew/.linuxbrew/bin/llama-server",
+    )
+
+#: llama.cpp's load log line that proves layers went to the GPU, e.g.
+#: `load_tensors: offloaded 41/41 layers to GPU`.
+_OFFLOAD_RE = re.compile(r"offloaded\s+(\d+)\s*/\s*(\d+)\s+layers?\s+to\s+GPU", re.IGNORECASE)
+_OFFLOADING_RE = re.compile(r"offloading\s+(\d+)\s+repeating\s+layers?\s+to\s+GPU", re.IGNORECASE)
+_GPU_INIT_RE = re.compile(
+    r"\b(?:CUDA\d+|Vulkan\d+|MTL\d+|Metal)\b.*\b(?:model buffer|device|offload|init)\b",
+    re.IGNORECASE,
+)
+
+
+def parse_device_use(log_text: str) -> bool | None:
+    """Did llama-server actually offload layers to the GPU, per its own log?
+
+    Returns True when the log shows offload/GPU buffers, False when it shows
+    zero offloaded layers, and None when the log says nothing either way. Pure,
+    so the device-use proof is testable without a server.
+    """
+    if not log_text:
+        return None
+    matches = _OFFLOAD_RE.findall(log_text)
+    if matches:
+        offloaded = max(int(num) for num, _total in matches)
+        return offloaded > 0
+    offloading = [int(n) for n in _OFFLOADING_RE.findall(log_text)]
+    if offloading:
+        return max(offloading) > 0
+    if _GPU_INIT_RE.search(log_text):
+        return True
+    return None
+
+
+def device_use_from_props(props: object) -> bool | None:
+    """Device evidence from llama-server `GET /props`, when the build reports it."""
+    if not isinstance(props, dict):
+        return None
+    for key in ("n_gpu_layers", "nGpuLayers"):
+        value = props.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
+            return value > 0
+    settings = props.get("default_generation_settings")
+    if isinstance(settings, dict):
+        value = settings.get("n_gpu_layers")
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
+            return value > 0
+    devices = props.get("devices")
+    if isinstance(devices, list):
+        return len(devices) > 0
+    if isinstance(devices, str) and devices.strip():
+        return True
+    return None
 
 # Model downloads are large but not unbounded. 64 GiB is far beyond any real
 # GGUF and stops a malicious or misconfigured URL from filling the disk.
@@ -128,9 +388,15 @@ class LlamaCppRunner:
         env = os.environ.get("OUTFALL_LLAMACPP_BIN")
         if env:
             return env if os.path.isfile(env) else shutil.which(env)
-        on_path = shutil.which("llama-server")
-        if on_path:
-            return on_path
+        for name in ("llama-server", "llama-server.exe"):
+            on_path = shutil.which(name)
+            if on_path:
+                return on_path
+        # Package-manager / system locations that are not on a GUI process's
+        # PATH (winget/chocolatey, Homebrew, /usr/local/bin).
+        for hint in system_binary_hints():
+            if os.path.isfile(hint):
+                return hint
         # Last: a runtime a previous `outfall init` already acquired and proved.
         #
         # Without this, `init` was the only thing in the product that could see
@@ -318,10 +584,20 @@ class LlamaCppRunner:
         if not log or not os.path.exists(log):
             return []
         try:
-            with open(log, encoding="utf-8", errors="replace") as f:
-                return f.read().splitlines()[-max(1, lines) :]
+            with open(log, "rb") as f:
+                f.seek(0, os.SEEK_END)
+                size = f.tell()
+                start = max(0, size - _MAX_LOG_TAIL_BYTES)
+                f.seek(start)
+                data = f.read(_MAX_LOG_TAIL_BYTES)
         except OSError:
             return []
+        text = data.decode("utf-8", errors="replace")
+        if start > 0:
+            # Drop the partial first line the seek landed in the middle of.
+            newline = text.find("\n")
+            text = text[newline + 1 :] if newline != -1 else ""
+        return text.splitlines()[-max(1, lines) :]
 
     @staticmethod
     def free_port() -> int:
@@ -335,8 +611,54 @@ class LlamaCppRunner:
         port: int | None = None,
         n_ctx: int = 8192,
         n_gpu_layers: int = -1,
+        *,
+        kv_cache_type: str | None = None,
+        flash_attn: bool | None = None,
+        parallel: int | None = None,
+        cpu_threads: int | None = None,
+        batch_size: int | None = None,
+        ubatch_size: int | None = None,
     ) -> bool:
+        """Start a managed llama-server and prove it generates a token.
+
+        KV/FA flags come from the caller's plan (`plan_llama_context`), never
+        inferred from `n_gpu_layers`: a CPU-only host handed `n_gpu_layers=-1`
+        must not receive GPU KV flags. Omitted KV/FA means llama.cpp's own
+        defaults (no flags). `parallel` is emitted as `-np` when set and
+        `cpu_threads` as `-t` when set (physical cores from the hardware probe).
+        `batch_size`/`ubatch_size` are emitted as `-b`/`-ub` only when set, so
+        upstream defaults stand unless the caller configured one.
+
+        The child gets `build_child_env(...)` so the binary directory and its
+        runtime library dirs are on the OS loader path (`PATH` on Windows,
+        `LD_LIBRARY_PATH` on Linux, `DYLD_LIBRARY_PATH` on macOS).
+        """
         self.last_error = None
+        try:
+            kv = normalize_kv_cache_type(kv_cache_type)
+        except ValueError as err:
+            self.last_error = str(err)
+            return False
+        if parallel is not None and (
+            isinstance(parallel, bool) or not isinstance(parallel, int) or parallel < 1
+        ):
+            self.last_error = "parallel must be a positive integer"
+            return False
+        if cpu_threads is not None and (
+            isinstance(cpu_threads, bool) or not isinstance(cpu_threads, int) or cpu_threads < 1
+        ):
+            self.last_error = "cpu_threads must be a positive integer"
+            return False
+        if batch_size is not None and (
+            isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size < 1
+        ):
+            self.last_error = "batch_size must be a positive integer"
+            return False
+        if ubatch_size is not None and (
+            isinstance(ubatch_size, bool) or not isinstance(ubatch_size, int) or ubatch_size < 1
+        ):
+            self.last_error = "ubatch_size must be a positive integer"
+            return False
         binary = self.binary
         if not binary:
             self.last_error = (
@@ -346,6 +668,7 @@ class LlamaCppRunner:
             return False
         if self.running():
             await self.stop()
+        fa = flash_attn
         port = port or DEFAULT_PORT
         args = [
             binary,
@@ -358,9 +681,22 @@ class LlamaCppRunner:
             "-ngl",
             str(n_gpu_layers),
         ]
+        if kv is not None:
+            args += ["-ctk", kv, "-ctv", kv]
+        if fa is not None:
+            args += ["-fa", "on" if fa else "off"]
+        if parallel is not None:
+            args += ["-np", str(parallel)]
+        if cpu_threads is not None:
+            args += ["-t", str(cpu_threads)]
+        if batch_size is not None:
+            args += ["-b", str(batch_size)]
+        if ubatch_size is not None:
+            args += ["-ub", str(ubatch_size)]
         log_dir = os.path.dirname(model_path)
         log = os.path.join(log_dir, f"llama-server-{port}.log")
         self.log_path = log
+        child_env = build_child_env(binary)
         with open(log, "a", encoding="utf-8") as f:
             try:
                 self._proc = await asyncio.create_subprocess_exec(
@@ -368,6 +704,7 @@ class LlamaCppRunner:
                     stdout=f,
                     stderr=asyncio.subprocess.STDOUT,
                     start_new_session=True,
+                    env=child_env,
                 )
             except OSError as err:
                 self._proc = None
@@ -379,7 +716,8 @@ class LlamaCppRunner:
             if self._proc is None or self._proc.returncode is not None:
                 code = self._proc.returncode if self._proc else None
                 self.last_error = (
-                    f"llama-server exited immediately (code {code}) — see {log}. "
+                    f"llama-server exited immediately (code {code}) — see {log}."
+                    f"{self._log_hint()} "
                     "A binary built for a newer CPU dies here with SIGILL (-4)."
                 )
                 return False
@@ -392,7 +730,10 @@ class LlamaCppRunner:
                 pass
             await asyncio.sleep(0.5)
         if not healthy:
-            self.last_error = f"llama-server did not answer /health on port {port} within 30s — see {log}"
+            self.last_error = (
+                f"llama-server did not answer /health on port {port} within 30s"
+                f" - see {log}.{self._log_hint()}"
+            )
             return False
 
         # /health is not evidence that the model generates. A server whose
@@ -401,10 +742,19 @@ class LlamaCppRunner:
         # adopt it as the worker. One token proves the whole path.
         probe = await self.probe_completion(port)
         if probe is not None:
-            self.last_error = f"{probe} — see {log}"
+            self.last_error = f"{probe} — see {log}.{self._log_hint()}"
             await self.stop()
             return False
         return True
+
+    def _log_hint(self, lines: int = 8) -> str:
+        """Last non-empty log line as a bounded one-line hint for a failure."""
+        tail = self.tail_log(lines)
+        for raw in reversed(tail):
+            last = str(raw).strip()
+            if last:
+                return f" Last log: {last[:300]}"
+        return ""
 
     async def probe_completion(self, port: int, *, timeout: float = 180.0) -> str | None:
         """Ask the server for one token. Returns an error string, or None if fine.
@@ -452,4 +802,12 @@ class LlamaCppRunner:
             await self._http.aclose()
 
 
-__all__ = ["DEFAULT_PORT", "LlamaCppRunner"]
+__all__ = [
+    "DEFAULT_PORT",
+    "LlamaCppRunner",
+    "build_child_env",
+    "device_use_from_props",
+    "parse_device_use",
+    "runtime_library_dirs",
+    "system_binary_hints",
+]

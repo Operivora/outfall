@@ -352,6 +352,105 @@ async def test_a_completion_host_worker_returns_a_structured_call(tmp_path) -> N
             await router.stop()
 
 
+async def test_a_completion_host_worker_returns_a_name_prefixed_call(tmp_path) -> None:
+    """The measured granite-4.0-1b auto-mode shape reaches the harness as a call.
+
+    Same arrangement as the test above, but the worker reply is the redundant
+    ``write {"name": "write", "arguments": {…}}`` form that llama.cpp b11724
+    produced at `tool_choice: auto`. The harness must receive a normal OpenAI
+    call, not text it would have to parse itself.
+    """
+    worker_response = httpx.Response(
+        200,
+        json={
+            "choices": [
+                {
+                    "text": 'bash {"name": "bash", "arguments": {"command": "ls"}}',
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {"prompt_tokens": 120, "completion_tokens": 18},
+        },
+    )
+    host = CompletionHostProvider("http://worker.test/v1", "granite-4.0-1b")
+    await host.load("granite-4.0-1b", LocalLoadOptions(n_ctx=4096))
+    with respx.mock(assert_all_mocked=False) as mock:
+        mock.get("http://worker.test/props").mock(return_value=httpx.Response(404))
+        mock.post("http://worker.test/v1/completions").mock(return_value=worker_response)
+        gw, router, base = await _start(tmp_path, local=host)
+        mock.route(url__startswith=base).pass_through()
+        try:
+            res = await _post(
+                base,
+                {
+                    "model": "router",
+                    "messages": [{"role": "user", "content": "list files"}],
+                    "tools": TOOLS,
+                },
+            )
+            assert res.status_code == 200
+            choice = res.json()["choices"][0]
+            assert choice["finish_reason"] == "tool_calls"
+            calls = choice["message"]["tool_calls"]
+            assert calls[0]["function"]["name"] == "bash"
+            assert json.loads(calls[0]["function"]["arguments"]) == {"command": "ls"}
+            assert choice["message"].get("content") in (None, "")
+        finally:
+            await gw.close()
+            await router.stop()
+
+
+async def test_a_completion_host_worker_relays_content_and_a_followup_call(tmp_path) -> None:
+    """An agent turn may report the last result and call the next tool.
+
+    Standard OpenAI allows `message.content` beside `message.tool_calls`; a
+    harness shows the report and executes the call. Before this, the whole reply
+    was relayed as text and multi-file work stopped after the first file.
+    """
+    worker_response = httpx.Response(
+        200,
+        json={
+            "choices": [
+                {
+                    "text": (
+                        "Successfully wrote to index.html"
+                        '<|tool|>[{"name": "bash", "arguments": {"command": "ls"}}]'
+                        "<|/tool_call|>"
+                    ),
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {"prompt_tokens": 120, "completion_tokens": 18},
+        },
+    )
+    host = CompletionHostProvider("http://worker.test/v1", "granite-4.0-1b")
+    await host.load("granite-4.0-1b", LocalLoadOptions(n_ctx=4096))
+    with respx.mock(assert_all_mocked=False) as mock:
+        mock.get("http://worker.test/props").mock(return_value=httpx.Response(404))
+        mock.post("http://worker.test/v1/completions").mock(return_value=worker_response)
+        gw, router, base = await _start(tmp_path, local=host)
+        mock.route(url__startswith=base).pass_through()
+        try:
+            res = await _post(
+                base,
+                {
+                    "model": "router",
+                    "messages": [{"role": "user", "content": "list files"}],
+                    "tools": TOOLS,
+                },
+            )
+            assert res.status_code == 200
+            choice = res.json()["choices"][0]
+            assert choice["finish_reason"] == "tool_calls"
+            assert choice["message"]["content"] == "Successfully wrote to index.html"
+            calls = choice["message"]["tool_calls"]
+            assert calls[0]["function"]["name"] == "bash"
+            assert json.loads(calls[0]["function"]["arguments"]) == {"command": "ls"}
+        finally:
+            await gw.close()
+            await router.stop()
+
+
 async def test_tool_history_is_preserved_for_the_worker(tmp_path) -> None:
     """A continuation turn carries the assistant's call and the tool result."""
     history = [
@@ -1435,3 +1534,66 @@ async def test_the_crossings_endpoint_returns_the_record_and_its_payload(tmp_pat
     finally:
         await gw.close()
         await router.stop()
+
+
+async def test_a_completion_host_plain_leak_is_stripped_at_the_chat_surface(tmp_path) -> None:
+    """A measured local leak (`pong</|assistant|>`) never reaches the harness."""
+    worker_response = httpx.Response(
+        200,
+        json={
+            "choices": [{"text": "pong</|assistant|>", "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 12, "completion_tokens": 4},
+        },
+    )
+    host = CompletionHostProvider("http://worker.test/v1", "granite-4.2-8b")
+    await host.load("granite-4.2-8b", LocalLoadOptions(n_ctx=8192))
+    with respx.mock(assert_all_mocked=False) as mock:
+        mock.post("http://worker.test/v1/completions").mock(return_value=worker_response)
+        gw, router, base = await _start(tmp_path, local=host)
+        mock.route(url__startswith=base).pass_through()
+        try:
+            res = await _post(
+                base, {"model": "router", "messages": [{"role": "user", "content": "ping"}]}
+            )
+            assert res.status_code == 200
+            body = res.json()
+            assert body["choices"][0]["message"]["content"] == "pong"
+            assert "</|assistant|>" not in json.dumps(body)
+        finally:
+            await gw.close()
+            await router.stop()
+
+
+async def test_template_control_tokens_never_reach_the_chat_surface(tmp_path) -> None:
+    """Measured local leaks (`</assistant>`, `<|task|>`, `<|deploy|>`) are stripped."""
+    worker_response = httpx.Response(
+        200,
+        json={
+            "choices": [
+                {
+                    "text": "Plan<|task|>Create a map<|deploy|></assistant>",
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {"prompt_tokens": 12, "completion_tokens": 4},
+        },
+    )
+    host = CompletionHostProvider("http://worker.test/v1", "granite-4.2-3b")
+    await host.load("granite-4.2-3b", LocalLoadOptions(n_ctx=8192))
+    with respx.mock(assert_all_mocked=False) as mock:
+        mock.post("http://worker.test/v1/completions").mock(return_value=worker_response)
+        gw, router, base = await _start(tmp_path, local=host)
+        mock.route(url__startswith=base).pass_through()
+        try:
+            res = await _post(
+                base, {"model": "router", "messages": [{"role": "user", "content": "ping"}]}
+            )
+            assert res.status_code == 200
+            body = res.json()
+            assert body["choices"][0]["message"]["content"] == "Plan Create a map"
+            sent = json.dumps(body)
+            for token in ("</assistant>", "<|task|>", "<|deploy|>", "</task>"):
+                assert token not in sent
+        finally:
+            await gw.close()
+            await router.stop()

@@ -37,9 +37,10 @@ from .util import (
     enqueue_bounded,
     finish_reason,
     json_dumps,
+    max_tokens_value,
     num,
     oai_error,
-    private_ask_refusal,
+    private_target_refusal,
     pump_until_done,
     result_error,
     route_summary,
@@ -518,16 +519,33 @@ async def handle_openai_chat(gw: Any, request: Request) -> Any:
     model = body.get("model")
     model = model if isinstance(model, str) and model else "router"
     stream = body.get("stream") is True
-    max_tokens = num(body.get("max_tokens"))
+    max_tokens, problem = max_tokens_value(body.get("max_tokens"), "max_tokens")
+    if problem:
+        return JSONResponse(
+            oai_error(400, f"Invalid request body: {problem}", "invalid_request_error", param="max_tokens"),
+            status_code=400,
+        )
+    completion_tokens, problem = max_tokens_value(
+        body.get("max_completion_tokens"), "max_completion_tokens"
+    )
+    if problem:
+        return JSONResponse(
+            oai_error(
+                400,
+                f"Invalid request body: {problem}",
+                "invalid_request_error",
+                param="max_completion_tokens",
+            ),
+            status_code=400,
+        )
     if max_tokens is None:
         # The newer OpenAI spelling; treat as equivalent to max_tokens.
-        max_tokens = num(body.get("max_completion_tokens"))
-    max_tokens = int(max_tokens) if max_tokens is not None else None
+        max_tokens = completion_tokens
     temperature = num(body.get("temperature"))
     temperature = float(temperature) if temperature is not None else None
     target = to_target(resolve_model(model, gw.router))
     effective_private = private or gw.router.default_private
-    refusal = private_ask_refusal(effective_private, target)
+    refusal = private_target_refusal(effective_private, target)
     if refusal:
         # Before the non-stream branch *and* the SSE generator: a stream must
         # not start a 200 and then report this as an error frame.

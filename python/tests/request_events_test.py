@@ -11,6 +11,7 @@ that never answered.
 from __future__ import annotations
 
 import json
+import os
 
 from outfall.contracts.types import RouterEvent
 from outfall.core.request_log import summarise_usage, within_window
@@ -113,6 +114,33 @@ async def test_a_turn_is_logged_as_one_request_not_just_calls(tmp_path) -> None:
         await router.stop()
 
 
+async def test_default_config_writes_the_request_log(tmp_path) -> None:  # noqa: ANN001
+    """F9: the default config must log turns, or Usage/KPIs read zero.
+
+    `init` used to write `requestLog.enabled: false` (and so did the defaults),
+    so `/api/usage` and the dashboard showed 0 requests after a session of
+    real turns. A fresh config with no requestLog block must write beside the
+    config file and still count the turn.
+    """
+    from pathlib import Path
+
+    config_path = tmp_path / "config.json"
+    router = await Outfall.init(str(config_path), RouterDeps(local=FakeLocal(["Answer: hi"])))
+    try:
+        assert router.config.request_log is not None
+        assert router.config.request_log.enabled is True
+        await router.chat_messages([{"role": "user", "content": "hello"}])
+        await router.request_log.flush()
+        log_path = Path(f"{config_path}.requests.jsonl")
+        assert log_path.exists()
+        rows = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines() if line]
+        assert any(row["kind"] == "request" for row in rows)
+        assert summarise_usage(rows)["totals"]["requests"] == 1
+        assert summarise_usage(rows)["totals"]["workerCalls"] == 1
+    finally:
+        await router.stop()
+
+
 async def test_a_turn_that_cannot_run_reports_error_not_worker(tmp_path) -> None:  # noqa: ANN001
     router = await _router(tmp_path)
     seen = _subscribe(router)
@@ -120,6 +148,45 @@ async def test_a_turn_that_cannot_run_reports_error_not_worker(tmp_path) -> None
     await router.chat_messages([{"role": "user", "content": "hello"}])
 
     assert _requests(seen)[-1]["path"] == "error"
+
+
+async def test_request_log_is_owner_only_and_works_from_a_bare_filename(
+    tmp_path, monkeypatch
+) -> None:  # noqa: ANN001
+    """A bare config filename must still write, and the log must be 0600."""
+    import stat
+    from pathlib import Path
+
+    monkeypatch.chdir(tmp_path)
+    Path("outfall.config.json").write_text("{}", encoding="utf-8")
+    router = await Outfall.init(None, RouterDeps(local=FakeLocal(["Answer: hi"])))
+    try:
+        await router.chat_messages([{"role": "user", "content": "hello"}])
+        await router.request_log.flush()
+        log_path = Path("outfall.config.json.requests.jsonl")
+        assert log_path.exists()
+        if os.name != "nt":
+            assert stat.S_IMODE(log_path.stat().st_mode) == 0o600
+        rows = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines() if line]
+        assert any(row["kind"] == "request" for row in rows)
+    finally:
+        await router.stop()
+
+
+async def test_request_log_creates_a_private_parent_directory(tmp_path) -> None:  # noqa: ANN001
+    import stat
+    from pathlib import Path
+
+    from outfall.core.request_log import RequestLog, RequestLogEntry
+
+    log = RequestLog(str(tmp_path / "state" / "requests.jsonl"))
+    log.record(RequestLogEntry(ts="2026-12-21T00:00:00Z", kind="request"))
+    await log.flush()
+    log_path = Path(tmp_path / "state" / "requests.jsonl")
+    assert log_path.exists()
+    if os.name != "nt":
+        assert stat.S_IMODE(log_path.stat().st_mode) == 0o600
+        assert stat.S_IMODE(log_path.parent.stat().st_mode) == 0o700
 
 
 # ---------------------------------------------------------------------------

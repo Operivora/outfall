@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from outfall.contracts import PrivacyPatternConfig
@@ -13,15 +14,280 @@ MAX_MATCHES_PER_HIT = 10
 
 _SEVERITY_RANK: dict[Severity, int] = {"low": 0, "high": 1, "critical": 2}
 
+_KEY_CHAR = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")
+_ALPHA = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
+_LOCAL_CHAR = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._%+-")
+_DOMAIN_CHAR = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-")
+_ASCII_DIGITS = frozenset("0123456789")
+
+#: Prefix family -> (literal prefix, minimum body length, word-chain excluded).
+#: A body that reads as an identifier is rejected only for provider families
+#: whose names collide with model names; generic `sk-`/`pk-`/`rk-`/`gk-` keys
+#: stay matched regardless of shape.
+_API_KEY_FAMILIES: tuple[tuple[str, int, bool], ...] = (
+    ("sk-", 16, False),
+    ("pk-", 16, False),
+    ("rk-", 16, False),
+    ("gk-", 16, False),
+    ("gsk_", 16, True),
+    ("csk-", 16, True),
+    ("xai-", 24, True),
+    ("pplx-", 24, True),
+    ("nvapi-", 20, True),
+    ("fw_", 16, True),
+    ("jina_", 16, True),
+    ("r8_", 16, True),
+)
+
+
+def _is_digits(s: str) -> bool:
+    return bool(s) and all(c in _ASCII_DIGITS for c in s)
+
+
+def _is_simple_word(s: str) -> bool:
+    """`[A-Z]?[a-z]+` — the first segment of a word-chain identifier."""
+    n = len(s)
+    if n == 0:
+        return False
+    i = 1 if s[0] in "ABCDEFGHIJKLMNOPQRSTUVWXYZ" else 0
+    if i >= n:
+        return False
+    return all("a" <= c <= "z" for c in s[i:])
+
+
+def _is_word_segment(s: str) -> bool:
+    """`[A-Z]?[a-z]+(?:[A-Z][a-z]+)*` — a CamelCase word segment."""
+    n = len(s)
+    if n == 0:
+        return False
+    i = 1 if "A" <= s[0] <= "Z" else 0
+    if i >= n or not ("a" <= s[i] <= "z"):
+        return False
+    while i < n:
+        c = s[i]
+        if "a" <= c <= "z":
+            i += 1
+        elif "A" <= c <= "Z":
+            if i + 1 >= n or not ("a" <= s[i + 1] <= "z"):
+                return False
+            i += 2
+        else:
+            return False
+    return True
+
+
+def _is_repeat_segment(s: str) -> bool:
+    return _is_word_segment(s) or _is_digits(s)
+
+
+def _is_first_segment(s: str) -> bool:
+    return _is_simple_word(s) or _is_digits(s)
+
+
+def _is_segment_with_trailing_digits(s: str) -> bool:
+    """`(?:[A-Z]?[a-z]+|\\d+)(?:[A-Z]?\\d+)?` — last segment of a chain."""
+    if _is_repeat_segment(s):
+        return True
+    n = len(s)
+    j = n
+    while j > 0 and "0" <= s[j - 1] <= "9":
+        j -= 1
+    if j == n or j == 0:
+        return False
+    if _is_repeat_segment(s[:j]):
+        return True
+    return "A" <= s[j - 1] <= "Z" and _is_repeat_segment(s[: j - 1])
+
+
+def _is_camel_case_chain(s: str) -> bool:
+    """The no-separator word-chain shape (`ProviderConfigurationParser2`)."""
+    n = len(s)
+    j = n
+    while j > 0 and "0" <= s[j - 1] <= "9":
+        j -= 1
+    if j == n:
+        p = s
+    else:
+        if j == 0:
+            return False
+        p = s[:j]
+        if "A" <= p[-1] <= "Z":
+            p = p[:-1]
+    if not _is_word_segment(p):
+        return False
+    return any("A" <= c <= "Z" for c in p[1:])
+
+
+def _word_chain_flags(run: str) -> dict[int, bool]:
+    """Whether `run[offset:]` is a model-name word chain, in one linear pass.
+
+    Built once per key run so a long adversarial token with many candidate
+    prefixes is never re-parsed per candidate (the old lookahead was
+    quadratic on repeated prefixes such as `csk-csk-…` and on long chains).
+    Keys are part start offsets; every candidate tail starts at one because
+    each excluded prefix ends in `-` or `_`.
+    """
+    parts: list[tuple[int, int]] = []
+    seg_start = 0
+    for idx, ch in enumerate(run):
+        if ch in "-_":
+            parts.append((seg_start, idx))
+            seg_start = idx + 1
+    parts.append((seg_start, len(run)))
+    nparts = len(parts)
+    strings = [run[s:e] for s, e in parts]
+    first_ok = [_is_first_segment(p) for p in strings]
+    seg_ok = [_is_repeat_segment(p) for p in strings]
+    last = nparts - 1
+    last_ok = _is_segment_with_trailing_digits(strings[last])
+    last_chain = _is_camel_case_chain(strings[last])
+    suffix_seg = [False] * nparts
+    suffix_seg[last] = True
+    for p in range(last - 1, -1, -1):
+        suffix_seg[p] = seg_ok[p] and suffix_seg[p + 1]
+    flags: dict[int, bool] = {}
+    for p, (start, _end) in enumerate(parts):
+        ok = last_chain if p == last else first_ok[p] and suffix_seg[p + 1] and last_ok
+        flags[start] = ok
+    return flags
+
+
+def _is_regex_word(ch: str) -> bool:
+    """Python `\\w` approximation for `\\b` boundaries (ASCII key runs)."""
+    return ch.isalnum() or ch == "_"
+
+
+def _match_key_family(run: str, pos: int) -> tuple[int, int, bool] | None:
+    for literal, minimum, excluded in _API_KEY_FAMILIES:
+        if run.startswith(literal, pos):
+            return len(literal), minimum, excluded
+    return None
+
+
+def _scan_api_keys(text: str) -> list[str]:
+    """Find provider API keys in one linear pass per key-character run.
+
+    Replaces the regex with a negative lookahead for a model-name word chain,
+    which was both hard to read and quadratic on adversarial input. Semantics
+    are unchanged: same prefixes and minimum body lengths, `\\b` boundaries,
+    greedy body ending on a word character, non-overlapping left-to-right
+    matches, and the word-chain exclusion for the named provider families.
+    """
+    out: list[str] = []
+    n = len(text)
+    i = 0
+    while i < n and len(out) < MAX_MATCHES_PER_HIT:
+        if text[i] not in _KEY_CHAR:
+            i += 1
+            continue
+        run_start = i
+        while i < n and text[i] in _KEY_CHAR:
+            i += 1
+        run_end = i
+        run = text[run_start:run_end]
+        rn = len(run)
+        last_dash = run.rfind("-")
+        last_word = max((k for k in range(rn - 1, -1, -1) if run[k] != "-"), default=-1)
+        next_out = text[run_end] if run_end < n else ""
+        next_out_word = bool(next_out) and _is_regex_word(next_out)
+        flags: dict[int, bool] | None = None
+        pos = 0
+        while pos < rn and len(out) < MAX_MATCHES_PER_HIT:
+            if pos == 0:
+                boundary = run_start == 0 or not _is_regex_word(text[run_start - 1])
+            else:
+                boundary = not _is_regex_word(run[pos - 1])
+            if not boundary:
+                pos += 1
+                continue
+            spec = _match_key_family(run, pos)
+            if spec is None:
+                pos += 1
+                continue
+            prefix_len, min_body, excluded = spec
+            body_start = pos + prefix_len
+            if next_out_word:
+                end_rel = last_dash + 1 if last_dash >= body_start else None
+            else:
+                end_rel = last_word + 1 if last_word >= body_start else None
+            if end_rel is None or end_rel - body_start < min_body:
+                pos += 1
+                continue
+            if excluded:
+                if flags is None:
+                    flags = _word_chain_flags(run)
+                if flags.get(body_start, False):
+                    pos += 1
+                    continue
+            out.append(run[pos:end_rel])
+            pos = end_rel
+    return out
+
+
+def _scan_emails(text: str) -> list[str]:
+    """Find email addresses in one linear pass over the text.
+
+    The regex `\\b[local]+@[domain]+\\.[alpha]{2,}\\b` backtracked quadratically
+    over a long `@`-free token (60k chars of `pplx-aa-…` took 1.4s). This
+    scanner starts at each `@`, walks its disjoint local and domain runs once,
+    and reproduces the regex's leftmost/earliest-boundary and greedy-domain
+    backtracking semantics.
+    """
+    out: list[str] = []
+    n = len(text)
+    for pos, ch in enumerate(text):
+        if ch != "@" or len(out) >= MAX_MATCHES_PER_HIT:
+            continue
+        local_start = pos
+        while local_start > 0 and text[local_start - 1] in _LOCAL_CHAR:
+            local_start -= 1
+        if local_start == pos:
+            continue
+        start: int | None = None
+        prev_word = _is_regex_word(text[local_start - 1]) if local_start > 0 else False
+        for i in range(local_start, pos):
+            cur_word = _is_regex_word(text[i])
+            if prev_word != cur_word:
+                start = i
+                break
+            prev_word = cur_word
+        if start is None:
+            continue
+        domain_start = pos + 1
+        domain_end = domain_start
+        while domain_end < n and text[domain_end] in _DOMAIN_CHAR:
+            domain_end += 1
+        if domain_end == domain_start:
+            continue
+        end: int | None = None
+        k = domain_end - 1
+        while k > domain_start:
+            if text[k] == ".":
+                t = k + 1
+                while t < domain_end and text[t] in _ALPHA:
+                    t += 1
+                if t - (k + 1) >= 2:
+                    nxt = text[t] if t < n else ""
+                    if not nxt or not _is_regex_word(nxt):
+                        end = t
+                        break
+            k -= 1
+        if end is not None:
+            out.append(text[start:end])
+    return out
+
 
 @dataclass(frozen=True)
 class _Builtin:
     label: str
-    re: re.Pattern[str]
+    re: re.Pattern[str] | None
     severity: Severity
     # Which capture group holds the value to redact. 0 means the whole match.
     # `password=hunter2` must keep the key name and redact only the value.
     value_group: int = 0
+    # Linear scanner for patterns whose regex backtracked quadratically; when
+    # present it replaces `re` and returns the same match values.
+    scan: Callable[[str], list[str]] | None = None
 
 
 BUILTIN_PATTERNS: list[_Builtin] = [
@@ -38,7 +304,23 @@ BUILTIN_PATTERNS: list[_Builtin] = [
         ),
         "critical",
     ),
-    _Builtin("api-key", re.compile(r"\b(?:sk|pk|rk|gk)-[A-Za-z0-9_\-]{16,}\b"), "critical"),
+    # Dash-prefixed key families plus the provider-specific prefixes the
+    # generic `sk-` rule never matched: Groq `gsk_`, Cerebras `csk-`, xAI
+    # `xai-`, Perplexity `pplx-`, NVIDIA NIM `nvapi-`, Fireworks `fw_`, Jina
+    # `jina_`, Replicate `r8_`. Each family matches a realistic key body — a
+    # long run from the key alphabet — and rejects a word-like chain (any
+    # case, hyphen/underscore separated or CamelCase), which is a model name or
+    # identifier rather than a key (`xai-grok-4-fast-reasoning-0709`,
+    # `pplx-Sonar-Reasoning-Pro-Online`, `csk-provider-configuration-parser`,
+    # `gsk_TestProviderIdentifierWithWords`, `jina_EmbeddingModelIdentifierV2`).
+    # Real keys are long unbroken alphanumeric/mixed-case runs; a synthetic
+    # key that contains `_`/`-` with mixed case still matches. Vendor
+    # alphabets are uncertain, so the classes stay conservative and exact
+    # configured-key scrubbing in `providers/health.py` covers the rest
+    # (Mistral, Together, Cohere, private hosts). Scanning lives in
+    # `_scan_api_keys` (linear; the old word-chain lookahead was quadratic on
+    # long adversarial tokens and repeated prefixes).
+    _Builtin("api-key", None, "critical", scan=_scan_api_keys),
     # GitHub / GitLab tokens. The `sk-` family above never matched them, so a
     # `ghp_…` pasted into a conversation left the machine verbatim — caught by
     # kaggle/prove_gate.py, which sends one through a real delegation and asserts
@@ -76,7 +358,9 @@ BUILTIN_PATTERNS: list[_Builtin] = [
         "critical",
     ),
     _Builtin("bearer-token", re.compile(r"\bBearer\s+[A-Za-z0-9._\-]{16,}\b"), "high"),
-    _Builtin("email", re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"), "high"),
+    # Scanned in one linear pass: the regex was quadratic over a long token
+    # without `@` (`pplx-aa-aa-…`). See `_scan_emails`.
+    _Builtin("email", None, "high", scan=_scan_emails),
     _Builtin(
         "phone",
         # A leading `\b` cannot match *before* a `+` (space and plus are both non-word),
@@ -233,7 +517,12 @@ def _merge_hits(hits: list[DetectorHit]) -> list[DetectorHit]:
 def detect_critical_info(text: str, opts: DetectOptions | None = None) -> list[DetectorHit]:
     hits: list[DetectorHit] = []
     for p in BUILTIN_PATTERNS:
-        matches = _collect(p.re, text, luhn=p.label == "credit-card", group=p.value_group)
+        if p.scan is not None:
+            matches = p.scan(text)
+        elif p.re is not None:
+            matches = _collect(p.re, text, luhn=p.label == "credit-card", group=p.value_group)
+        else:
+            continue
         if matches:
             hits.append(DetectorHit(severity=p.severity, label=p.label, matches=matches))
     for c in opts.custom if opts and opts.custom else []:

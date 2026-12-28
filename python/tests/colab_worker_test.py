@@ -3,7 +3,7 @@
 `kaggle/colab_worker.py` is pasted into a Colab cell, so the runtime that
 serves the worker is the same arrangement the product pins: llama.cpp behind
 the bare-completion protocol (`worker_host_conformance_test.py` names it the
-sanctioned host), the pinned b11724 build (`llama_release_test.py` fixes the
+sanctioned host), the pinned b13710 build (`llama_release_test.py` fixes the
 real asset listing), and `n_ctx` at phi4-mini's rope window (`MODEL-RUNNERS.md`
 documents the measured cliff). Nothing here contacts the network; the tests
 pin the *decisions* the cell encodes, against the same fixtures the product's
@@ -21,12 +21,19 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "kaggle"))
 
 import colab_worker as cell  # noqa: E402
 
-#: Asset names as pinned by `llama_acquire_test.py` for build b11724 — the
+#: Asset names as pinned by `llama_acquire_test.py` for build b13710 — the
 #: product's own fixture, so a cell that drifts from it fails here first.
 CUDA_BUILD = cell.CUDA_BUILD
 CUDA_COMPANION = cell.CUDA_COMPANION
 CPU_BUILD = cell.CPU_BUILD
-_CUDART_TRAP = "cudart-llama-b11724-bin-ubuntu-cuda-x64.tar.gz"
+_CUDART_TRAP = "cudart-llama-b13710-bin-ubuntu-cuda-x64.tar.gz"
+
+
+def test_the_colab_cell_pins_the_product_build_and_real_asset_names() -> None:
+    assert cell.PINNED_BUILD == "b13710"
+    assert CUDA_BUILD == "llama-b13710-bin-ubuntu-cuda-12.8-x64.tar.gz"
+    assert CUDA_COMPANION == "cudart-llama-b13710-bin-ubuntu-cuda-12.8-x64.tar.gz"
+    assert CPU_BUILD == "llama-b13710-bin-ubuntu-x64.tar.gz"
 
 
 # --------------------------------------------------------------------------
@@ -35,8 +42,16 @@ _CUDART_TRAP = "cudart-llama-b11724-bin-ubuntu-cuda-x64.tar.gz"
 
 
 def test_on_a_gpu_runtime_the_cuda_build_is_chosen_from_the_real_listing() -> None:
-    names = [CUDA_COMPANION, CUDA_BUILD, CPU_BUILD, "llama-bX-bin-macos-arm64.tar.gz"]
+    names = [CUDA_COMPANION, CUDA_BUILD, CPU_BUILD, "llama-b13710-bin-macos-arm64.tar.gz"]
     assert cell._pick_build_asset(names, "cuda") == CUDA_BUILD
+
+
+def test_the_cuda_12_8_pin_wins_over_a_13_5_asset_in_the_listing() -> None:
+    cuda13 = "llama-b13710-bin-ubuntu-cuda-13.5-x64.tar.gz"
+    names = [cuda13, CUDA_BUILD, CUDA_COMPANION, CPU_BUILD]
+    assert cell._pick_build_asset(names, "cuda") == CUDA_BUILD
+    # Without the 12.8 pin the lightweight rule still resolves a CUDA build.
+    assert cell._pick_build_asset([cuda13, CPU_BUILD], "cuda") == cuda13
 
 
 def test_without_a_gpu_the_cpu_build_is_chosen_and_cudart_is_skipped() -> None:
@@ -66,7 +81,7 @@ def test_choosing_a_build_from_an_empty_listing_fails_loudly() -> None:
 
 
 def test_the_companion_is_matched_by_its_shared_bin_tail() -> None:
-    names = [CUDA_BUILD, CPU_BUILD, "llama-bX-bin-macos-arm64.tar.gz"]
+    names = [CUDA_BUILD, CPU_BUILD, "llama-b13710-bin-macos-arm64.tar.gz"]
     assert cell._pick_companion(names + [CUDA_COMPANION], CUDA_BUILD) == CUDA_COMPANION
 
 

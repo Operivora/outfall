@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import os
 import re
 from dataclasses import asdict
@@ -16,12 +17,18 @@ from starlette.responses import Response
 
 from outfall.core.policy import gate_warnings
 from outfall.core.request_log import log_path_for, read_entries, summarise_usage
+from outfall.gateway.onboarding import base_urls
 from outfall.privacy.audit import audit_salt, mask_hits
 from outfall.privacy.crossing import read_crossings, summarise_crossings
 
-from .util import SSE_HEADERS, SSE_QUEUE_MAX, enqueue_bounded, oai_error
+from .util import SSE_HEADERS, SSE_QUEUE_MAX, enqueue_bounded, oai_error, worker_plan_fields
 
 SEVERITIES = ["critical", "high", "low"]
+
+
+def _finite_number(value: Any) -> bool:
+    """A JSON number (not a bool) that is finite."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
 def _gate_block(router: Any) -> dict[str, Any]:
@@ -76,6 +83,7 @@ def sanitized_config(router: Any) -> dict[str, Any]:
                 "pricing": _dump(p.pricing),
                 "quota": _dump(p.quota),
                 "reasoningEffort": p.reasoning_effort,
+                "maxOutputTokens": p.max_output_tokens,
                 "apiKey": None,
                 "apiKeySet": bool(p.api_key),
                 "accounts": [{"name": a.name, "apiKeySet": bool(a.api_key)} for a in (p.accounts or [])],
@@ -127,8 +135,15 @@ def status_snapshot(router: Any) -> dict[str, Any]:
         else:
             providers.append({"name": name, "type": getattr(rp, "type", "unknown"), "models": [], "defaultModel": None})
     local = router.local
+    worker: dict[str, Any] | None = None
+    if local is not None:
+        worker = {
+            **_stats_dict(local.stats()),
+            "modelId": local.model_id,
+            **worker_plan_fields(router),
+        }
     return {
-        "worker": ({**_stats_dict(local.stats()), "modelId": local.model_id} if local is not None else None),
+        "worker": worker,
         "providers": providers,
         "delegationTargets": _dump(router.config.delegation.targets),
         "privacy": _dump(router.config.privacy),
@@ -356,13 +371,19 @@ def validate_patch(body: Any) -> tuple[bool, dict | str]:
             return False, "local.modelPath must be a non-empty string"
         l_out["modelPath"] = lc["modelPath"]
         if "nCtx" in lc:
-            if not isinstance(lc["nCtx"], (int, float)) or lc["nCtx"] < 256:
-                return False, "local.nCtx must be a number >= 256"
-            l_out["nCtx"] = lc["nCtx"]
+            n_ctx = lc["nCtx"]
+            if isinstance(n_ctx, bool) or not isinstance(n_ctx, int) or n_ctx < 1:
+                return False, "local.nCtx must be an integer >= 1"
+            l_out["nCtx"] = n_ctx
         if "nGpuLayers" in lc:
-            if not isinstance(lc["nGpuLayers"], (int, float)):
-                return False, "local.nGpuLayers must be a number"
-            l_out["nGpuLayers"] = lc["nGpuLayers"]
+            n_gpu = lc["nGpuLayers"]
+            if isinstance(n_gpu, bool) or not isinstance(n_gpu, int) or n_gpu < -1:
+                return False, "local.nGpuLayers must be -1 (auto) or a non-negative integer"
+            l_out["nGpuLayers"] = n_gpu
+        if "gpuLayersExplicit" in lc:
+            if not isinstance(lc["gpuLayersExplicit"], bool):
+                return False, "local.gpuLayersExplicit must be a boolean"
+            l_out["gpuLayersExplicit"] = lc["gpuLayersExplicit"]
         if "baseUrl" in lc:
             if not isinstance(lc["baseUrl"], str):
                 return False, "local.baseUrl must be a string"
@@ -417,6 +438,16 @@ def validate_patch(body: Any) -> tuple[bool, dict | str]:
                         False,
                         f'provider "{p.get("name")}" reasoningEffort must be none, minimal, low, medium, high or null',
                     )  # noqa: E501
+            if "maxOutputTokens" in p:
+                mot = p["maxOutputTokens"]
+                if mot is not None and (
+                    isinstance(mot, bool) or not isinstance(mot, int) or mot < 1
+                ):
+                    return (
+                        False,
+                        f'provider "{p.get("name")}" maxOutputTokens must be an integer >= 1 or null',
+                    )
+                p["maxOutputTokens"] = mot
             if "pricing" in p:
                 pr = p["pricing"]
                 if pr is None:
@@ -492,12 +523,15 @@ def validate_patch(body: Any) -> tuple[bool, dict | str]:
                         re.compile(t["taskPattern"])
                     except re.error:
                         return False, f'invalid regex in taskPattern "{t["taskPattern"]}"'
+                target_cost = t.get("maxCost")
+                if target_cost is not None and (not _finite_number(target_cost) or target_cost < 0):
+                    return False, "delegation target maxCost must be a non-negative number or null"
                 targets.append(
                     {
                         "taskPattern": t.get("taskPattern"),
                         "provider": t["provider"],
                         "model": t["model"],
-                        "maxCost": t["maxCost"] if isinstance(t.get("maxCost"), (int, float)) else None,
+                        "maxCost": target_cost,
                         "maxIterations": t["maxIterations"]
                         if isinstance(t.get("maxIterations"), (int, float))
                         else None,
@@ -517,12 +551,17 @@ def validate_patch(body: Any) -> tuple[bool, dict | str]:
             d_out["fallback"] = entries
         if "defaults" in d:
             df = d["defaults"]
-            if not isinstance(df, dict) or not all(
-                isinstance(df.get(k), (int, float)) for k in ("maxCost", "maxIterations", "timeoutSec")
+            if not isinstance(df, dict):
+                return False, "delegation.defaults must be an object"
+            if not all(_finite_number(df.get(k)) for k in ("maxIterations", "timeoutSec")):
+                return False, "delegation.defaults needs maxIterations and timeoutSec numbers (maxCost is optional)"
+            defaults_cost = df.get("maxCost")
+            if defaults_cost is not None and (
+                not _finite_number(defaults_cost) or defaults_cost < 0
             ):
-                return False, "delegation.defaults needs maxCost, maxIterations and timeoutSec numbers"
+                return False, "delegation.defaults.maxCost must be a non-negative number or null"
             d_out["defaults"] = {
-                "maxCost": df["maxCost"],
+                "maxCost": defaults_cost,
                 "maxIterations": df["maxIterations"],
                 "timeoutSec": df["timeoutSec"],
             }
@@ -583,6 +622,35 @@ def validate_patch(body: Any) -> tuple[bool, dict | str]:
             if not isinstance(kn["stalenessDays"], int) or kn["stalenessDays"] < 0:
                 return False, "knowledge.stalenessDays must be an integer >= 0"
             kn_out["stalenessDays"] = kn["stalenessDays"]
+        if "enabled" in kn:
+            if not isinstance(kn["enabled"], bool):
+                return False, "knowledge.enabled must be a boolean"
+            kn_out["enabled"] = kn["enabled"]
+        if "share" in kn:
+            share = kn["share"]
+            if (
+                isinstance(share, bool)
+                or not isinstance(share, (int, float))
+                or not 0.0 <= float(share) <= 0.20
+            ):
+                return False, "knowledge.share must be a number between 0 and 0.20"
+            kn_out["share"] = float(share)
+        if "maxEntries" in kn:
+            if (
+                isinstance(kn["maxEntries"], bool)
+                or not isinstance(kn["maxEntries"], int)
+                or kn["maxEntries"] < 1
+            ):
+                return False, "knowledge.maxEntries must be an integer >= 1"
+            kn_out["maxEntries"] = kn["maxEntries"]
+        if "autoPromote" in kn:
+            if not isinstance(kn["autoPromote"], bool):
+                return False, "knowledge.autoPromote must be a boolean"
+            kn_out["autoPromote"] = kn["autoPromote"]
+        if "capture" in kn:
+            if not isinstance(kn["capture"], bool):
+                return False, "knowledge.capture must be a boolean"
+            kn_out["capture"] = kn["capture"]
         patch["knowledge"] = kn_out
 
     if "teacher" in b:
@@ -599,11 +667,14 @@ def validate_patch(body: Any) -> tuple[bool, dict | str]:
                     return False, "each teacher target needs provider and model strings"
                 if not isinstance(raw.get("provider"), str) or not isinstance(raw.get("model"), str):
                     return False, "each teacher target needs provider and model strings"
+                teacher_cost = raw.get("maxCost")
+                if teacher_cost is not None and (not _finite_number(teacher_cost) or teacher_cost < 0):
+                    return False, "teacher target maxCost must be a non-negative number or null"
                 teacher_entry: dict[str, Any] = {
                     "taskPattern": raw.get("taskPattern"),
                     "provider": raw["provider"],
                     "model": raw["model"],
-                    "maxCost": raw.get("maxCost") if isinstance(raw.get("maxCost"), (int, float)) else None,
+                    "maxCost": teacher_cost,
                     "maxIterations": (
                         raw.get("maxIterations") if isinstance(raw.get("maxIterations"), (int, float)) else None
                     ),
@@ -632,9 +703,14 @@ def validate_patch(body: Any) -> tuple[bool, dict | str]:
                 return False, "teacher.maxAsksPerTask must be an integer >= 0"
             tc_out["maxAsksPerTask"] = tc["maxAsksPerTask"]
         if "maxOutputTokens" in tc:
-            if not isinstance(tc["maxOutputTokens"], int) or tc["maxOutputTokens"] < 1:
-                return False, "teacher.maxOutputTokens must be an integer >= 1"
-            tc_out["maxOutputTokens"] = tc["maxOutputTokens"]
+            max_output_tokens = tc["maxOutputTokens"]
+            if max_output_tokens is not None and (
+                isinstance(max_output_tokens, bool)
+                or not isinstance(max_output_tokens, int)
+                or max_output_tokens < 1
+            ):
+                return False, "teacher.maxOutputTokens must be an integer >= 1 or null"
+            tc_out["maxOutputTokens"] = max_output_tokens
         if "autoAsk" in tc:
             if tc["autoAsk"] not in ("off", "on-tool-error"):
                 return False, "teacher.autoAsk must be off or on-tool-error"
@@ -803,6 +879,16 @@ def _dashboard_version() -> str:
 async def handle_api_status(gw: Any) -> Any:
     await _probe_worker(gw.router)
     snap = status_snapshot(gw.router)
+    # Detected hardware (ADR-012/014): vendor/backend/driver/CUDA major/available
+    # accelerators, name, total+free VRAM, cores/RAM/SIMD. The probe's whole
+    # to_dict() passes through (no key whitelist), so new fields appear here.
+    # A failed probe is information, never a failed status call.
+    try:
+        from outfall.core.runners.hardware import probe_async
+
+        snap["hardware"] = (await probe_async()).to_dict()
+    except Exception:  # noqa: BLE001 — hardware is advisory on the status surface
+        pass
     snap["readOnly"] = gw.read_only
     return JSONResponse(snap)
 
@@ -951,38 +1037,53 @@ def handle_api_model_profiles(gw: Any) -> Any:
     )
 
 
-def handle_api_connect(gw: Any) -> Any:
+def handle_api_connect(gw: Any, request: Request | None = None) -> Any:
     """The commands a person needs to point a harness at this gateway.
 
     `docs/USER-JOURNEY.md` §4: connecting a harness is a command, not a
     tutorial. The dashboard knows the real port and key, so it should print the
-    exact line instead of asking the user to assemble one.
+    exact line instead of asking the user to assemble one. A key without control
+    scope only receives a placeholder, never the full-control token.
     """
     base = str(getattr(gw, "url", "") or "")
     for wildcard in ("0.0.0.0", "[::]", "::"):
         base = base.replace(wildcard, "127.0.0.1")
-    token = str(getattr(gw, "auth_token", "") or "")
+    scopes = gw.scopes_for(request) if request is not None else frozenset({"llm", "read", "control"})
+    presented = ""
+    if request is not None:
+        key = request.headers.get("x-api-key")
+        if key:
+            presented = key.strip()
+        else:
+            auth = request.headers.get("authorization") or ""
+            if auth.lower().startswith("bearer "):
+                presented = auth[7:].strip()
+    if scopes is not None and "control" in scopes:
+        token = presented or str(getattr(gw, "auth_token", "") or "")
+    else:
+        token = "<gateway-key>"
+    urls = base_urls(base)
     return JSONResponse(
         {
-            "baseUrl": f"{base}/v1",
+            "baseUrl": urls["openai"],
             "apiKey": token,
             "harnesses": [
                 {
                     "id": "pi",
                     "name": "pi",
-                    "setup": f"outfall connect pi --url {base} --api-key {token}",
+                    "setup": f"outfall connect pi --url {urls['gateway']} --api-key {token}",
                     "run": 'pi --provider outfall --model router "…"',
                 },
                 {
                     "id": "openai",
                     "name": "any OpenAI-compatible client",
-                    "setup": f"base_url {base}/v1 · api_key {token} · model router",
+                    "setup": f"base_url {urls['openai']} · api_key {token} · model router",
                     "run": None,
                 },
                 {
                     "id": "anthropic",
                     "name": "any Anthropic-compatible client",
-                    "setup": f"base_url {base} · api_key {token} · model router",
+                    "setup": f"base_url {urls['anthropic']} · api_key {token} · model router",
                     "run": None,
                 },
             ],

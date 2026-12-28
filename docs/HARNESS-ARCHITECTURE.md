@@ -161,22 +161,46 @@ covered by hermetic tests and the Qwen4 gateway E2E evidence, and Pi has a
 recorded live run; **the other rows below are recipes pending per-harness live
 certification** — do not advertise them as tested integrations until certified.
 
-| Harness | Surface | Setup | Notes |
-|---|---|---|---|
-| **Claude Code** | Anthropic Messages | `ANTHROPIC_BASE_URL=http://127.0.0.1:8787`, `ANTHROPIC_API_KEY=…`, `--model router` | tools, tool_use/tool_result, count_tokens, system arrays; `cache_control` ignored; `thinking` accepted no-op |
-| **Codex CLI** | OpenAI Responses | provider block with `base_url = ".../v1"`, `wire_api = "responses"`, `disable_response_storage = true` | function tools + `apply_patch` custom tool; stateless; hosted tools reported as ignored |
-| **Cline / Roo Code** | OpenAI Chat | provider `OpenAI Compatible`, base `.../v1`, model `router` | native tool calling |
-| **Continue** | OpenAI Chat | `provider: openai`, `apiBase: .../v1` | native tool calling |
-| **Goose** | OpenAI Chat | `OPENAI_HOST=http://127.0.0.1:8787` | native tool calling |
-| **OpenCode** | OpenAI Chat | OpenAI-compatible provider, base `.../v1` | `AGENTS.md` is harness context |
-| **Cursor / Zed** | OpenAI Chat / Anthropic | custom OpenAI base or Anthropic base | provider support varies by client version |
-| **Aider** | OpenAI Chat | `OPENAI_API_BASE=.../v1`, `--model openai/router` | unknown model ids resolve to `router`; architect mode is two calls |
-| **OpenHands** | OpenAI Chat via LiteLLM | `[llm] base_url = .../v1`, model `openai/router` | LiteLLM normalizes the wire |
-| **pi** | OpenAI Chat | `outfall connect pi` | `--tools` controls the surface; `--no-tools` is the prose/delegation phase |
+| Harness | Surface | Setup | Status (evidence) | Notes |
+|---|---|---|---|---|
+| **Claude Code** | Anthropic Messages | `ANTHROPIC_BASE_URL=http://127.0.0.1:8787`, `ANTHROPIC_API_KEY=…`, `--model router` | **Recipe** — wire fixture `harness_conformance_test.py` (2026-12-18); no live run | tools, tool_use/tool_result, count_tokens, system arrays; `cache_control` ignored; `thinking` accepted no-op |
+| **Codex CLI** | OpenAI Responses | provider block with `base_url = ".../v1"`, `wire_api = "responses"`, `disable_response_storage = true` | **Recipe** — wire fixture (2026-12-18); no live run | function tools + `apply_patch` custom tool; stateless; hosted tools reported as ignored |
+| **Cline / Roo Code** | OpenAI Chat | provider `OpenAI Compatible`, base `.../v1`, model `router` | **Recipe** — wire fixture (2026-12-18); no live run | native tool calling |
+| **Continue** | OpenAI Chat | `provider: openai`, `apiBase: .../v1` | **Recipe** — wire fixture (2026-12-18); no live run | native tool calling |
+| **Goose** | OpenAI Chat | `OPENAI_HOST=http://127.0.0.1:8787` | **Recipe** — wire fixture (2026-12-18); no live run | native tool calling |
+| **OpenCode** | OpenAI Chat | OpenAI-compatible provider, base `.../v1` | **Recipe** — wire fixture (2026-12-18); no live run | `AGENTS.md` is harness context |
+| **Cursor / Zed** | OpenAI Chat / Anthropic | custom OpenAI base or Anthropic base | **Recipe** — wire fixture (2026-12-18); no live run | provider support varies by client version |
+| **Aider** | OpenAI Chat | `OPENAI_API_BASE=.../v1`, `--model openai/router` | **Recipe** — wire fixture (2026-12-18); no live run | unknown model ids resolve to `router`; architect mode is two calls |
+| **OpenHands** | OpenAI Chat via LiteLLM | `[llm] base_url = .../v1`, model `openai/router` | **Recipe** — wire fixture (2026-12-18); no live run | LiteLLM normalizes the wire |
+| **pi** | OpenAI Chat | `outfall connect pi` | **Certified** — live plan/implement run, 0.3.1, 2026-12-16 | `--tools` controls the surface; `--no-tools` is the prose/delegation phase |
+
+The three wire contracts themselves — OpenAI Chat, OpenAI Responses and
+Anthropic Messages — are covered by hermetic surface tests and the recorded
+Qwen4 gateway E2E (0.3.1, 2026-12-16). A harness row upgrades from Recipe to
+Certified only when a live run with a named version is recorded in the
+certification record below; the per-row label carries its date and evidence.
 
 Aider's `openai/` prefix and any unknown model id resolve to the worker-first
 `router` path. That is deliberate: a harness should not have to know the local
 worker's model id.
+
+### Certification record (template)
+
+A row may be labelled **Certified** only when a live run has been recorded with
+this evidence (hermetic wire fixtures alone earn Recipe):
+
+```text
+Harness / version:
+Surface:
+Recipe command / config:
+Date:
+Runtime / gateway token scope:
+Evidence (sanitized, no keys):
+Result: pass | gap (name the exact field/400)
+```
+
+No live record exists for the non-Pi rows above yet; they stay **Recipe** until
+QA records one.
 
 ---
 

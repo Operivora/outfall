@@ -77,6 +77,19 @@ async def _ollama_worker() -> tuple[LocalModelConfig | None, list[str]]:
     )
 
 
+async def _completions_alive(local: LocalModelConfig) -> bool:
+    """True when a llama.cpp worker already answers at the configured baseUrl."""
+    base = (local.base_url or "").rstrip("/")
+    if not base:
+        return False
+    try:
+        async with httpx.AsyncClient(timeout=2) as client:
+            res = await client.get(base + "/models")
+            return res.status_code == 200
+    except Exception:  # noqa: BLE001 — any failure means "not alive"
+        return False
+
+
 async def _configured_worker(config: ConfigManager) -> LocalModelConfig | None:
     """The worker the config names, if the host it names is actually answering."""
     local = config.local
@@ -156,11 +169,12 @@ async def main(args: list[str], config_path: str | None = None) -> None:
     )
     print(f"[outfall] tools:  {tools}", file=sys.stderr)
 
-    # `--launch` only applies to a llama.cpp worker. Asking it to launch an
-    # Ollama tag is the kind of self-inflicted error this command exists to
-    # remove.
+    # `--launch` only applies to a llama.cpp worker, and only when the worker
+    # is not already alive at the config's baseUrl (e.g. the one `init
+    # --llama-cpp` just left running). Asking it to launch an Ollama tag is
+    # the kind of self-inflicted error this command exists to remove.
     argv = ["--port", str(port)]
-    if worker.provider == "completions":
+    if worker.provider == "completions" and not await _completions_alive(worker):
         argv.append("--launch")
     await serve.main(argv, config_path)
 

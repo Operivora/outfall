@@ -17,6 +17,7 @@ import time
 import httpx
 import pytest
 
+from outfall.core.runners import llama_release as lr
 from outfall.core.runners.llama_release import (
     PINNED_BUILD,
     Target,
@@ -119,7 +120,7 @@ def test_a_pre_haswell_x64_box_is_served_by_the_pinned_build() -> None:
     """
     target = Target(os="linux", arch="x64", simd="avx", gpu=False)
     assert unsupported_reason(target) is None
-    assert choose_asset(REAL_B11724_ASSETS, target) is not None
+    assert choose_asset(B13710_ASSETS, target) is not None
 
 
 @pytest.mark.parametrize("tier", ["avx2", "avx512"])
@@ -156,49 +157,50 @@ ASSETS = [
 ]
 
 
-#: The **real** asset list of the pinned build, `b11724`, copied from the
+#: The **real** asset list of the pinned build, `b13710`, copied from the
 #: release API. `ASSETS` above is shaped like a release; this is one, and the
 #: difference mattered: the synthetic fixture had no `cudart-llama-…` entry, so
 #: the suite was green while `outfall init` on an actual CUDA machine downloaded
 #: 566 MB of NVIDIA runtime libraries and then stopped at "contains no
 #: llama-server". A listing that resembles reality is not reality.
-REAL_B11724_ASSETS = [
-    'cudart-llama-b11724-bin-ubuntu-cuda-12.8-x64.tar.gz',
-    'cudart-llama-b11724-bin-ubuntu-cuda-13.4-arm64.tar.gz',
-    'cudart-llama-b11724-bin-ubuntu-cuda-13.4-x64.tar.gz',
-    'cudart-llama-bin-win-cuda-12.4-x64.zip',
-    'cudart-llama-bin-win-cuda-13.4-arm64.zip',
-    'cudart-llama-bin-win-cuda-13.4-x64.zip',
-    'llama-b11724-bin-android-arm64-snapdragon.tar.gz',
-    'llama-b11724-bin-android-arm64.tar.gz',
-    'llama-b11724-bin-linux-arm64-snapdragon.tar.gz',
-    'llama-b11724-bin-macos-arm64.tar.gz',
-    'llama-b11724-bin-macos-x64.tar.gz',
-    'llama-b11724-bin-ubuntu-arm64.tar.gz',
-    'llama-b11724-bin-ubuntu-cuda-12.8-x64.tar.gz',
-    'llama-b11724-bin-ubuntu-cuda-13.4-arm64.tar.gz',
-    'llama-b11724-bin-ubuntu-cuda-13.4-x64.tar.gz',
-    'llama-b11724-bin-ubuntu-openvino-2026.4.1-x64.tar.gz',
-    'llama-b11724-bin-ubuntu-rocm-10.0-x64.tar.gz',
-    'llama-b11724-bin-ubuntu-s390x.tar.gz',
-    'llama-b11724-bin-ubuntu-sycl-fp16-x64.tar.gz',
-    'llama-b11724-bin-ubuntu-sycl-fp32-x64.tar.gz',
-    'llama-b11724-bin-ubuntu-vulkan-arm64.tar.gz',
-    'llama-b11724-bin-ubuntu-vulkan-x64.tar.gz',
-    'llama-b11724-bin-ubuntu-x64.tar.gz',
-    'llama-b11724-bin-win-cpu-arm64.zip',
-    'llama-b11724-bin-win-cpu-x64.zip',
-    'llama-b11724-bin-win-cuda-12.4-x64.zip',
-    'llama-b11724-bin-win-cuda-13.4-arm64.zip',
-    'llama-b11724-bin-win-cuda-13.4-x64.zip',
-    'llama-b11724-bin-win-opencl-adreno-arm64.zip',
-    'llama-b11724-bin-win-openvino-2026.4.1-x64.zip',
-    'llama-b11724-bin-win-rocm-10.0-x64.zip',
-    'llama-b11724-bin-win-sycl-x64.zip',
-    'llama-b11724-bin-win-vulkan-arm64.zip',
-    'llama-b11724-bin-win-vulkan-x64.zip',
-    'llama-b11724-ui.tar.gz',
-    'llama-b11724-xcframework.zip',
+B13710_ASSETS = [
+    "cudart-llama-b13710-bin-ubuntu-cuda-12.8-x64.tar.gz",
+    "cudart-llama-b13710-bin-ubuntu-cuda-13.5-arm64.tar.gz",
+    "cudart-llama-b13710-bin-ubuntu-cuda-13.5-x64.tar.gz",
+    "cudart-llama-bin-win-cuda-12.4-x64.zip",
+    "cudart-llama-bin-win-cuda-13.5-arm64.zip",
+    "cudart-llama-bin-win-cuda-13.5-x64.zip",
+    "llama-b13710-bin-android-arm64-snapdragon.tar.gz",
+    "llama-b13710-bin-android-arm64.tar.gz",
+    "llama-b13710-bin-linux-arm64-snapdragon.tar.gz",
+    "llama-b13710-bin-macos-arm64.tar.gz",
+    "llama-b13710-bin-ubuntu-26.04-s390x.tar.gz",
+    "llama-b13710-bin-ubuntu-arm64.tar.gz",
+    "llama-b13710-bin-ubuntu-cuda-12.8-x64.tar.gz",
+    "llama-b13710-bin-ubuntu-cuda-13.5-arm64.tar.gz",
+    "llama-b13710-bin-ubuntu-cuda-13.5-x64.tar.gz",
+    "llama-b13710-bin-ubuntu-openvino-2026.5.1-x64.tar.gz",
+    "llama-b13710-bin-ubuntu-s390x.tar.gz",
+    "llama-b13710-bin-ubuntu-sycl-fp16-x64.tar.gz",
+    "llama-b13710-bin-ubuntu-sycl-fp32-x64.tar.gz",
+    "llama-b13710-bin-ubuntu-vulkan-arm64.tar.gz",
+    "llama-b13710-bin-ubuntu-vulkan-x64.tar.gz",
+    "llama-b13710-bin-ubuntu-x64.tar.gz",
+    "llama-b13710-bin-ubuntu-zdnn-s390x.tar.gz",
+    "llama-b13710-bin-win-cpu-arm64.zip",
+    "llama-b13710-bin-win-cpu-x64.zip",
+    "llama-b13710-bin-win-cuda-12.4-x64.zip",
+    "llama-b13710-bin-win-cuda-13.5-arm64.zip",
+    "llama-b13710-bin-win-cuda-13.5-x64.zip",
+    "llama-b13710-bin-win-opencl-adreno-arm64.zip",
+    "llama-b13710-bin-win-openvino-2026.5.1-x64.zip",
+    "llama-b13710-bin-win-rocm-10.0-x64.zip",
+    "llama-b13710-bin-win-sycl-x64.zip",
+    "llama-b13710-bin-win-vulkan-arm64.zip",
+    "llama-b13710-bin-win-vulkan-x64.zip",
+    "llama-b13710-ui.tar.gz",
+    "llama-b13710-xcframework.zip",
+    "nightly-tag.txt",
 ]
 
 
@@ -210,19 +212,20 @@ def test_the_cuda_runtime_redistributable_is_never_mistaken_for_the_build() -> N
     cudart archive holds NVIDIA's CUDA runtime and no `llama-server`, and it sorts
     first. Every GPU machine downloaded it.
     """
-    choice = choose_asset(REAL_B11724_ASSETS, Target(os="linux", arch="x64", simd="avx2", gpu=True))
+    choice = choose_asset(B13710_ASSETS, Target(os="linux", arch="x64", simd="avx2", gpu=True))
     assert choice is not None
-    assert choice.name == "llama-b11724-bin-ubuntu-cuda-12.8-x64.tar.gz", choice.name
+    assert choice.name == "llama-b13710-bin-ubuntu-cuda-12.8-x64.tar.gz", choice.name
     assert not choice.name.startswith("cudart-")
 
 
 def test_no_target_can_be_handed_a_cudart_archive() -> None:
     """The anchor is on every pattern, not only the one that was caught."""
-    for os_name, arch in (("linux", "x64"), ("linux", "arm64"), ("windows", "x64"),
-                          ("windows", "arm64"), ("macos", "x64"), ("macos", "arm64")):
+    for os_name, arch in (("linux", "x64"), ("linux", "arm64"), ("linux", "s390x"),
+                          ("windows", "x64"), ("windows", "arm64"),
+                          ("macos", "x64"), ("macos", "arm64")):
         for gpu in (True, False):
             choice = choose_asset(
-                REAL_B11724_ASSETS,
+                B13710_ASSETS,
                 Target(os=os_name, arch=arch, simd="avx2", gpu=gpu, gpu_name="T4" if gpu else None),
             )
             if choice is not None:
@@ -231,16 +234,24 @@ def test_no_target_can_be_handed_a_cudart_archive() -> None:
 
 
 def test_the_lower_cuda_major_is_taken_when_two_are_published() -> None:
-    """b11724 ships cuda 12.8 and 13.4. The 12.x build runs on older drivers,
-    so the one a random GPU box can load is the one to take."""
-    choice = choose_asset(REAL_B11724_ASSETS, Target(os="linux", arch="x64", simd="avx2", gpu=True))
+    """b13710 ships cuda 12.8 and 13.5. With driver unknown (cuda_major 0) the
+    12.x build runs on older drivers, so it is the safer automatic pick."""
+    choice = choose_asset(B13710_ASSETS, Target(os="linux", arch="x64", simd="avx2", gpu=True))
     assert choice is not None and "cuda-12.8" in choice.name
+    assert choice.variant == "cuda-12.8"
+
+    with_13 = choose_asset(
+        B13710_ASSETS,
+        Target(os="linux", arch="x64", simd="avx2", gpu=True, cuda_major=13),
+    )
+    assert with_13 is not None and "cuda-13.5" in with_13.name
+    assert with_13.variant == "cuda-13.5"
 
 
 def test_the_real_listing_still_serves_a_cpu_only_linux_box() -> None:
-    choice = choose_asset(REAL_B11724_ASSETS, Target(os="linux", arch="x64", simd="avx2", gpu=False))
+    choice = choose_asset(B13710_ASSETS, Target(os="linux", arch="x64", simd="avx2", gpu=False))
     assert choice is not None
-    assert choice.name == "llama-b11724-bin-ubuntu-x64.tar.gz", choice.name
+    assert choice.name == "llama-b13710-bin-ubuntu-x64.tar.gz", choice.name
 
 
 def test_a_gpu_box_takes_the_accelerated_build() -> None:
@@ -254,7 +265,7 @@ def test_a_gpu_box_takes_the_accelerated_build() -> None:
 
 
 def test_cuda_wins_over_vulkan_when_the_release_ships_it() -> None:
-    assets = [*ASSETS, f"llama-{PINNED_BUILD}-bin-ubuntu-cuda-12.4-x64.tar.gz"]
+    assets = [*ASSETS, f"llama-{PINNED_BUILD}-bin-ubuntu-cuda-12.8-x64.tar.gz"]
     choice = choose_asset(assets, Target(os="linux", arch="x64", simd="avx2", gpu=True))
     assert choice is not None
     assert choice.accelerator == "cuda"
@@ -278,21 +289,26 @@ def test_apple_silicon_takes_the_mac_arm64_build() -> None:
 
 
 @pytest.mark.parametrize(
-    "cuda_asset",
+    ("cuda_asset", "cuda_major"),
     [
-        "llama-bXXXX-bin-win-cu12-x64.zip",
-        "llama-bXXXX-bin-win-cuda-12.4-x64.zip",
-        "llama-bXXXX-bin-win-cuda-13.0-x64.zip",
+        ("llama-bXXXX-bin-win-cu12-x64.zip", 12),
+        ("llama-bXXXX-bin-win-cuda-12.4-x64.zip", 12),
+        ("llama-bXXXX-bin-win-cuda-13.0-x64.zip", 13),
     ],
 )
-def test_every_windows_cuda_tag_upstream_has_used_still_matches(cuda_asset: str) -> None:
+def test_every_windows_cuda_tag_upstream_has_used_still_matches(
+    cuda_asset: str, cuda_major: int
+) -> None:
     """The reason the asset is resolved rather than constructed.
 
     Upstream has labelled the Windows CUDA build `cu12` and `cuda-12.4` at
     different times. A template would have 404'd on the rename, on a user's
     machine, at install time.
     """
-    choice = choose_asset([cuda_asset], Target(os="windows", arch="x64", simd="avx2", gpu=True))
+    choice = choose_asset(
+        [cuda_asset],
+        Target(os="windows", arch="x64", simd="avx2", gpu=True, cuda_major=cuda_major),
+    )
     assert choice is not None, cuda_asset
     assert choice.accelerator == "cuda"
 
@@ -322,6 +338,62 @@ def test_an_explicit_accelerator_overrides_the_preference_order() -> None:
     assert choice.accelerator == "vulkan"
 
 
+def test_a_vulkan_only_host_takes_the_vulkan_asset_not_cuda() -> None:
+    """ADR-012: backend-aware acquisition — AMD/Intel gets Vulkan, never CUDA."""
+    assets = [*ASSETS, f"llama-{PINNED_BUILD}-bin-ubuntu-cuda-12.8-x64.tar.gz"]
+    target = Target(
+        os="linux", arch="x64", simd="avx2", gpu=True, gpu_name="AMD Radeon", gpu_backend="vulkan"
+    )
+    choice = choose_asset(assets, target)
+    assert choice is not None
+    assert choice.accelerator == "vulkan"
+    assert "vulkan" in choice.name
+
+
+def test_a_cuda_host_takes_cuda_even_if_vulkan_is_present() -> None:
+    target = Target(
+        os="linux", arch="x64", simd="avx2", gpu=True, gpu_name="RTX 4090", gpu_backend="cuda"
+    )
+    choice = choose_asset(B13710_ASSETS, target)
+    assert choice is not None
+    assert choice.accelerator == "cuda"
+    assert "cuda" in choice.name
+
+
+def test_a_cuda_host_without_a_cuda_asset_falls_back_to_vulkan_not_cpu() -> None:
+    """Automatic cuda→vulkan→cpu fallback: Vulkan is tried before CPU."""
+    target = Target(
+        os="linux", arch="x64", simd="avx2", gpu=True, gpu_name="RTX", gpu_backend="cuda"
+    )
+    choice = choose_asset(ASSETS, target)  # ASSETS has no cuda, only vulkan
+    assert choice is not None
+    assert choice.accelerator == "vulkan"
+
+
+def test_a_metal_host_takes_the_metal_build() -> None:
+    target = Target(
+        os="macos", arch="arm64", simd=None, gpu=True, gpu_name="Apple M2", gpu_backend="metal"
+    )
+    choice = choose_asset(ASSETS, target)
+    assert choice is not None
+    assert choice.accelerator == "metal"
+    assert "macos-arm64" in choice.name
+
+
+def test_detect_target_keeps_the_keyword_only_shape_with_a_backend() -> None:
+    target = detect_target(
+        gpu=True,
+        gpu_name="AMD",
+        gpu_backend="Vulkan",
+        system="Linux",
+        machine="x86_64",
+        proc_cpuinfo=_cpuinfo("avx2"),
+    )
+    assert target.gpu_backend == "vulkan"
+    assert "vulkan" in target.describe()
+    assert detect_target(gpu=True, gpu_name="RTX").gpu_backend is None
+
+
 # ---------------------------------------------------------------------------
 # the CUDA runtime that has to sit beside a CUDA build
 # ---------------------------------------------------------------------------
@@ -332,26 +404,29 @@ def test_the_cuda_runtime_companion_is_found_beside_the_build() -> None:
 
     Upstream publishes the runtime as a separate archive with the same tail and
     expects both unpacked into one directory; without it the CUDA backend cannot
-    load and llama.cpp serves on the CPU without an error (historical notes §7m).
+    load and llama.cpp serves on the CPU without an error (docs/history/HANDOFF.md §7m).
     """
     target = Target(os="linux", arch="x64", simd="avx2", gpu=True)
-    choice = choose_asset(REAL_B11724_ASSETS, target)
+    choice = choose_asset(B13710_ASSETS, target)
     assert choice is not None
 
-    companion = choose_companion_asset(REAL_B11724_ASSETS, choice)
+    companion = choose_companion_asset(B13710_ASSETS, choice)
     assert companion is not None
-    assert companion.name == "cudart-llama-b11724-bin-ubuntu-cuda-12.8-x64.tar.gz"
+    assert companion.name == "cudart-llama-b13710-bin-ubuntu-cuda-12.8-x64.tar.gz"
     assert companion.url.endswith(companion.name)
 
 
 def test_the_companion_is_matched_without_the_build_id() -> None:
     """Windows drops the build id from the companion's name.
 
-    `llama-b11724-bin-win-cuda-12.4-x64.zip` ships beside
+    `llama-b13710-bin-win-cuda-12.4-x64.zip` ships beside
     `cudart-llama-bin-win-cuda-12.4-x64.zip`. Matching whole names would miss
     it, so the shared `bin-…` tail is what is compared.
     """
-    names = ["llama-b11724-bin-win-cuda-12.4-x64.zip", "cudart-llama-bin-win-cuda-12.4-x64.zip"]
+    names = [
+        f"llama-{PINNED_BUILD}-bin-win-cuda-12.4-x64.zip",
+        "cudart-llama-bin-win-cuda-12.4-x64.zip",
+    ]
     choice = choose_asset(names, Target(os="windows", arch="x64", simd="avx2", gpu=True))
     assert choice is not None
 
@@ -362,23 +437,25 @@ def test_the_companion_is_matched_without_the_build_id() -> None:
 
 def test_a_companion_for_a_different_cuda_version_is_not_taken() -> None:
     names = [
-        "llama-b11724-bin-ubuntu-cuda-13.4-x64.tar.gz",
-        "cudart-llama-b11724-bin-ubuntu-cuda-12.8-x64.tar.gz",
+        f"llama-{PINNED_BUILD}-bin-ubuntu-cuda-13.5-x64.tar.gz",
+        f"cudart-llama-{PINNED_BUILD}-bin-ubuntu-cuda-12.8-x64.tar.gz",
     ]
-    choice = choose_asset(names, Target(os="linux", arch="x64", simd="avx2", gpu=True))
+    choice = choose_asset(
+        names, Target(os="linux", arch="x64", simd="avx2", gpu=True, cuda_major=13)
+    )
     assert choice is not None
     assert choose_companion_asset(names, choice) is None
 
 
 def test_a_cpu_build_has_no_companion_to_fetch() -> None:
-    choice = choose_asset(REAL_B11724_ASSETS, Target(os="linux", arch="x64", simd="avx2", gpu=False))
+    choice = choose_asset(B13710_ASSETS, Target(os="linux", arch="x64", simd="avx2", gpu=False))
     assert choice is not None
-    assert choose_companion_asset(REAL_B11724_ASSETS, choice) is None
+    assert choose_companion_asset(B13710_ASSETS, choice) is None
 
 
 def test_a_missing_companion_is_none_rather_than_a_wrong_guess() -> None:
     """A machine with its own CUDA installation needs no companion."""
-    names = ["llama-b11724-bin-ubuntu-cuda-12.8-x64.tar.gz"]
+    names = [f"llama-{PINNED_BUILD}-bin-ubuntu-cuda-12.8-x64.tar.gz"]
     choice = choose_asset(names, Target(os="linux", arch="x64", simd="avx2", gpu=True))
     assert choice is not None
     assert choose_companion_asset(names, choice) is None
@@ -499,6 +576,7 @@ def test_a_cuda_build_that_sees_no_cuda_device_is_refused_plainly() -> None:
     """
     check = check_devices("cuda", [], output="(none)")
     assert check.ok is False
+    assert check.probed is True, "a completed negative --list-devices is proof"
     assert "no CUDA device" in check.reason
     assert "on the CPU" in check.reason
     assert "cudart" in check.reason
@@ -545,7 +623,38 @@ async def test_a_binary_that_cannot_answer_the_device_question_is_refused(tmp_pa
     binary = _script(tmp_path, "llama-server", "exit 3")
     check = await probe_accelerator(binary, "cuda")
     assert check.ok is False
+    assert check.probed is True, "a completed run with no device is negative proof"
     assert "no CUDA device" in check.reason
+
+
+async def test_a_probe_that_cannot_run_is_unknown_not_negative_proof(tmp_path) -> None:
+    """A timeout or unexecutable candidate did not answer the question."""
+    missing = await probe_accelerator(str(tmp_path / "not-there"), "cuda")
+    assert missing.ok is False
+    assert missing.probed is False
+    assert "could not ask" in missing.reason
+
+    hanging = await probe_accelerator(
+        _script(tmp_path, "llama-server", "sleep 30"), "cuda", timeout=0.5
+    )
+    assert hanging.ok is False
+    assert hanging.probed is False
+    assert "could not ask" in hanging.reason
+    assert "did not finish" in hanging.reason
+
+
+async def test_candidate_capture_is_bounded(tmp_path) -> None:
+    """A broken candidate must not buffer unbounded output into memory."""
+    body = (
+        f'"{sys.executable}" -c \'import sys; '
+        'sys.stdout.write("x" * (4 * 1024 * 1024))\''
+    )
+    binary = _script(tmp_path, "llama-server", body)
+    run = await lr._run_capture(binary, "--version", timeout=20.0)
+    assert run.error is None
+    assert run.returncode == 0
+    assert len(run.output) <= lr._MAX_CAPTURE_BYTES
+    assert run.output.startswith("x")
 
 
 def test_a_cached_tree_is_recognised_by_its_backend_library(tmp_path) -> None:
@@ -697,3 +806,20 @@ def test_runtimes_are_kept_per_build(tmp_path) -> None:
     b = runtime_dir(build="b12000", root=str(tmp_path))
     assert a != b
     assert a.endswith(os.path.join("llama.cpp", "b11724"))
+
+
+def test_target_compute_cap_normalises_and_describes() -> None:
+    target = Target(
+        os="windows",
+        arch="x64",
+        simd="avx2",
+        gpu=True,
+        gpu_backend="cuda",
+        cuda_major=13,
+        compute_cap=" 5.2 ",
+    )
+    assert target.compute_cap == "5.2"
+    assert "cc=5.2" in target.describe()
+    assert Target(os="linux", arch="x64", simd="avx2", gpu=True, compute_cap="junk").compute_cap is None
+    assert detect_target(compute_cap="8.9").compute_cap == "8.9"
+    assert detect_target(compute_cap="N/A").compute_cap is None

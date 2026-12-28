@@ -42,3 +42,24 @@ graphify-out/
 raw/
 
 nohup.out
+
+# Local team/product memory: kept in the working tree, outside git
+docs/team/
+product/
+docs/products/
+
+# Local agent/editor tooling and team graph config (kept in working tree, outside git)
+.iwe/
+.opencode/
+.pi/
+
+# Local agent config (kept in working tree, outside git)
+.agents/
+/agents/
+/AGENTS.md
+# Local paper and release bundles (never commit)
+paper/
+/outfall-*.zip
+
+# Tester handoff bundles (never commit to the public repo)
+handoff-backresults/

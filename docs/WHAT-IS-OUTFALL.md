@@ -135,16 +135,16 @@ Outfall control plane
 
 ## The stages
 
-The product stage order: prove the hybrid model architecture,
-then the Knowledge Box, then the learning mode for models, then fine tuning.
-The earlier proposed 0.5.0 scope is superseded by this order; training is not
-the first step.
+The product stage order: prove the hybrid model architecture, then the
+Knowledge Box, then the learning mode for models, then fine tuning. The earlier
+proposed later learning scope is superseded by this order; training is not the
+first step.
 
 | Stage | What it is | State |
 |---|---|---|
 | **0. Foundation** | Worker-first control plane, outbound gate, prepared crossing ledger, three wire surfaces, dashboard, training tooling prototype. | Shipped; locked published artifact 0.3.1. |
 | **1. Hybrid proof** | Company worker plus frontier specialist; worker-authored brief, outbound rule and record; prove the architecture on a real company workflow. | **Current.** |
-| **2. Knowledge Box** | Company local memory in daily use: facts, procedures, episodes, packs; review, promote, rollback, forget; bounded retrieval. | Built on the 0.4.0 development branch; not in 0.3.1; company proof next. |
+| **2. Knowledge Box** | Company local memory in daily use: facts, procedures, episodes, packs; review, promote, rollback, forget; bounded retrieval. | In the 0.3.2 tree; not in 0.3.1; company proof next. |
 | **3. Learning mode** | Reviewed company work becomes durable local learning: lessons, procedures and practice scenes with provenance, evaluation and rollback. No weight change. | Next; not built. |
 | **4. Fine tuning** | Rebuild the training pipeline first in this phase, then the owned worker adapter on owned hardware with evaluation, promotion and rollback. | Later; not built. |
 | **5. Frontier Guard** | The controlled outbound environment: the frontier only ever sees a constructed, permitted artifact. | Later; not built. |
@@ -171,16 +171,28 @@ Verified at the locked `v0.3.1` artifact (tag `v0.3.1`, commit `79c1347`,
 
 - Pure Python library, OpenAI Chat / Responses and Anthropic Messages gateway,
   CLI and bundled dashboard; **1,131 hermetic tests** at `v0.3.1` (90 source
-  files), ruff and mypy strict clean. Later development work is on branches and
-  the uncommitted working tree, is not a tagged release, and is not claimed
-  here.
+  files), ruff and mypy strict clean. Current release **0.3.2** (hybrid boundary,
+  tested 2026-12-27): **2,486 hermetic tests**, **98 source files**.
+- **Final hybrid proof (2026-12-27, 50 daily+complex tasks, Granite-4.2-3B Q4
+  worker + SubQ frontier): 40/50 usable (80.0%)** — 10 local + 30 remote;
+  daily **27/30 (90%)**, complex **13/20 (65%)**; 10 handover-guard refusals;
+  **0 frontier failures, 0 timeouts**.
+- **Final response quality (50-task rubric benchmark, 3 workers × 50):**
+  Qwen3.5-4B **44/50 usable (88%)**, **30/50 rubric pass**, 211/265 checks;
+  Granite-4.2-3B **40/50 usable (80%)**, **31/50 rubric pass**, 196/265 checks;
+  Granite-4.0-1B 33/50 usable (66%), 17/50 rubric pass, 145/265 checks. Frontier
+  answers pass **84–94%** of checks vs **82–90%** local; rubric pass on crossed
+  tasks **42/54 (78%)** vs **36/63 (57%)** local; 0 frontier-no-usable. LFM3-1.7B
+  needs a newer llama.cpp build; screening history is in the 0.3.2 release notes.
+- **Session checks (2026-12-27):** 296 completed response texts scanned, 0
+  template-token hits; across the three full 50-task rubric runs, 59/59 prepared
+  crossings recorded `maxOutputTokens: null`.
 - Worker-first routing; Guide and Delegation; handover guard and optional
   handback; three harness surfaces with tool relay; private and
   `model: "local"` never cross.
 - Deterministic gate and prepared crossing ledger before every provider call;
   privacy corpus **0/23 leaks, 0/25 over-redactions**.
-- Local Knowledge Box (built on the 0.4.0 development branch; **not in the
-  0.3.1 artifact**): facts/profile, procedures, episodes, packs; deterministic
+- Local Knowledge Box (in the 0.3.2 tree; **not in the 0.3.1 artifact**): facts/profile, procedures, episodes, packs; deterministic
   capture filter, review/promotion, rollback/forget, bounded retrieval, CLI and
   API.
 - Training tooling (`outfall train` plan → dataset → train → eval → export),
@@ -192,12 +204,11 @@ Verified at the locked `v0.3.1` artifact (tag `v0.3.1`, commit `79c1347`,
   `overall%` 75.0 (n=96); 256k proof 258,793 prompt tokens in 8.95 s.
 - One demo task kept **90.56 %** of a 4,574-character task local (432 crossed)
   — a single-run character ratio, not a savings claim.
-- Release lock: **0.3.1** is the locked published release and the Paper 1
-  artifact (GitHub release `v0.3.1`, tag `v0.3.1`, commit `79c1347`, 2026-12-16;
-  Apache-2.0; 1,131 tests at that tag; PyPI pending a trusted-publisher fix).
-  Later 0.4.0/0.5.0-line work is on development branches/the working tree, not
-  tagged or published; the earlier proposed 0.5.0 scope is superseded by the
-  stage order above.
+- Release lock: **0.3.1** is the published GitHub release and reference
+  artifact (tag `v0.3.1`, commit `79c1347`, 2026-12-16; Apache-2.0; 1,131 tests
+  at that tag; PyPI pending). **Paper 1 reports the 0.3.2 hybrid-boundary
+  release** (version 0.3.2, tested 2026-12-27; 2,486 tests, 98 source files);
+  the earlier proposed learning scope is superseded by the stage order above.
 
 **Not shipped yet:** a scored tuned adapter; a reliable end-to-end training
 pipeline (rebuilt first inside the fine-tuning phase); training shifts as a
@@ -256,7 +267,7 @@ verified.
 | Phases, milestones, metrics, gates | this page ("The stages") |
 | What the product is and how it behaves | this page; `docs/WORKER-MODES.md` |
 | What is verified right now and its numbers | the code and tests |
-| Mechanisms | `docs/WORKER-MODES.md`, `docs/ARCHITECTURE-LENS.md`, `docs/RELATED-WORK.md` |
+| Mechanisms | `docs/WORKER-MODES.md`, `docs/KNOWLEDGE-BOX.md`, `docs/ARCHITECTURE-LENS.md`, `docs/RELATED-WORK.md` |
 | Reality | the code and tests |
 
 For the technical detail behind this story, see the

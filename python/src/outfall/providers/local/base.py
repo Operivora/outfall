@@ -5,6 +5,11 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
 
+from outfall.contracts.worker_protocol import (
+    LeadingTemplateWrapperFilter,
+    TemplateEndTokenFilter,
+    TemplateTokenFilter,
+)
 from outfall.providers.remote.base import TokenCallback
 
 
@@ -61,6 +66,50 @@ class LoadOptions:
     base_url: str | None = None
 
 
+class FilteredTokenCallback:
+    """A `TokenCallback` that strips template tokens from a local stream.
+
+    Composes `LeadingTemplateWrapperFilter` (leading whitespace/wrapper trim),
+    `TemplateEndTokenFilter` (cuts at the first end-of-turn marker) and
+    `TemplateTokenFilter` (removes model template/control tags): the last few
+    characters are held back so a split token never leaks, and once an end token
+    is seen nothing further reaches the callback. Call `feed()` per chunk and
+    `flush()` once at end of stream. Concatenating everything the callback
+    received equals `clean_local_output(raw)`.
+    """
+
+    def __init__(self, on_token: TokenCallback) -> None:
+        self._on_token = on_token
+        self._wrapper_filter = LeadingTemplateWrapperFilter()
+        self._end_filter = TemplateEndTokenFilter()
+        self._token_filter = TemplateTokenFilter()
+
+    async def _emit(self, text: str) -> None:
+        if not text:
+            return
+        res = self._on_token(text)
+        if res is not None:
+            await res
+
+    async def feed(self, chunk: str) -> None:
+        text = self._wrapper_filter.feed(chunk)
+        if text:
+            text = self._end_filter.feed(text)
+            if text:
+                await self._emit(self._token_filter.feed(text))
+
+    async def flush(self) -> None:
+        text = self._wrapper_filter.flush()
+        if text:
+            text = self._end_filter.feed(text)
+            if text:
+                await self._emit(self._token_filter.feed(text))
+        text = self._end_filter.flush()
+        if text:
+            await self._emit(self._token_filter.feed(text))
+        await self._emit(self._token_filter.flush())
+
+
 class ILocalProvider(Protocol):
     type: str
     model_id: str
@@ -79,6 +128,7 @@ class ILocalProvider(Protocol):
 
 
 __all__ = [
+    "FilteredTokenCallback",
     "GenerateOptions",
     "GenerateResult",
     "ILocalProvider",

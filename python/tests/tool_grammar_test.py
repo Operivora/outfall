@@ -8,7 +8,7 @@ Two things are tested here, and the first makes the second meaningful:
    reads as calls, and that each measured failure mode is *unreachable* rather
    than merely rejected afterwards.
 
-What is still unproven, and `historical notes` §2 says so: llama.cpp enforces
+What is still unproven, and `docs/history/ROADMAP.md` §2 says so: llama.cpp enforces
 this grammar, and llama.cpp is not in this suite. These tests establish that the
 grammar and the parser agree; they do not establish that llama.cpp reads the
 grammar the same way this recognizer does. That needs a run on real hardware.
@@ -338,6 +338,63 @@ def test_prose_turns_remain_expressible(grammar, reply: str) -> None:
     assert parse_worker_reply(reply, SIX_TOOLS).kind == "text"
 
 
+def test_a_pseudo_call_starting_with_a_tool_name_is_unreachable(grammar) -> None:
+    """Measured granite-4.0-1b failure: prose branch steals the call.
+
+    A reply that begins with an offered tool name and then a brace is a call
+    attempt; it must be grammatical only as a real call (the prefixed wrapper
+    with the schema-derived keys), never as a free-form arguments pseudo-call.
+    """
+    for pseudo in (
+        'write{"path": "x", "content": "hi"}',
+        'write({"path": "x", "content": "hi"})',
+        'write{"path": "x"}',
+        'Write{"path": "x"}',
+        'Write({"path": "x"})',
+        'read({"file_path": "a.txt"})',
+        'edit {"old": "a", "new": "b"}',
+        'glob{"pattern": "*.py"}',
+        'now({})',
+    ):
+        assert grammar.accepts(pseudo) is False, pseudo
+        assert parse_worker_reply(pseudo, SIX_TOOLS).kind == "text"
+
+
+def test_a_prefixed_call_is_grammatical_and_parsed_as_a_call(grammar) -> None:
+    """The whole-reply prefixed wrapper the parser accepts stays reachable."""
+    for text in (
+        'write {"name": "write", "arguments": {"file_path": "index.html", "content": "hi"}}',
+        'write{"name":"write","arguments":{"file_path":"index.html"}}',
+        'write({"name": "write", "arguments": {"file_path": "index.html"}})',
+        'Write{"name": "write", "arguments": {"file_path": "index.html"}}',
+        'bash {"name": "bash", "arguments": {"command": "ls -la"}}',
+    ):
+        assert grammar.accepts(text) is True, text
+        reply = parse_worker_reply(text, SIX_TOOLS)
+        assert reply.kind == "tool_calls", text
+
+
+def test_the_prose_branch_is_never_empty(grammar) -> None:
+    """An empty reply would let EOS be the first token and cut the turn dead."""
+    assert grammar.accepts("") is False
+    assert grammar.accepts("   ") is False
+    assert grammar.accepts("Paris") is True
+
+
+def test_prose_that_starts_with_a_tool_name_still_works(grammar) -> None:
+    """Only a brace right after the name is the pseudo-call, not the name."""
+    for prose in (
+        "write is a tool for saving files.",
+        "read this before you continue.",
+        "bash commands run in the current directory.",
+        "write",
+        "write\nmore prose",
+        "now is a good time to stop.",
+    ):
+        assert grammar.accepts(prose) is True, prose
+        assert parse_worker_reply(prose, SIX_TOOLS).kind == "text"
+
+
 @pytest.mark.parametrize("opener", list(CALL_OPENERS))
 def test_prose_may_not_begin_with_a_call_opener(grammar, opener: str) -> None:
     """A stated constraint, not an accident.
@@ -360,6 +417,23 @@ def test_whitespace_before_a_reply_is_allowed_on_both_branches(grammar) -> None:
     assert grammar.accepts("  " + _call("bash", {"command": "ls"})) is True
     assert grammar.accepts("  Paris") is True
     assert grammar.accepts("\n\t Paris") is True
+
+
+def test_a_call_after_leading_whitespace_is_grammatical_and_parsed(grammar) -> None:
+    """A small model often starts its reply with a newline before `[`.
+
+    The grammar's `ws` covers the reply start, and the parser trims — both must
+    admit the same call, or a valid call would be unreachable on the first
+    character.
+    """
+    call = _call("bash", {"command": "ls"})
+    for prefix in ("\n", "\n\n", " ", " \n\t "):
+        text = prefix + call
+        assert grammar.accepts(text) is True, repr(prefix)
+        assert parse_worker_reply(text, SIX_TOOLS).kind == "tool_calls", repr(prefix)
+    # And a newline in front of prose keeps it prose on both sides.
+    assert grammar.accepts("\nParis.") is True
+    assert parse_worker_reply("\nParis.", SIX_TOOLS).kind == "text"
 
 
 # ---------------------------------------------------------------------------
@@ -422,5 +496,93 @@ def test_a_tool_name_with_awkward_characters_is_handled() -> None:
     assert text is not None
     g = parse_grammar(text)
     call = _call("my-tool.v2", {"x": "1"})
+    assert g.accepts(call) is True
+    assert parse_worker_reply(call, tools).kind == "tool_calls"
+
+
+def test_a_single_object_call_is_grammatical_and_parsed(grammar) -> None:
+    call = '{"name": "bash", "arguments": {"command": "ls"}}'
+    assert grammar.accepts(call) is True
+    assert parse_worker_reply(call, SIX_TOOLS).kind == "tool_calls"
+
+
+def test_a_fenced_call_is_grammatical_and_parsed(grammar) -> None:
+    call = '```json\n[{"name": "bash", "arguments": {"command": "ls"}}]\n```'
+    assert grammar.accepts(call) is True
+    assert parse_worker_reply(call, SIX_TOOLS).kind == "tool_calls"
+    # A fenced call with a tail is still prose (the parser's whole-reply rule).
+    assert parse_worker_reply(call + "\nResult: ok", SIX_TOOLS).kind == "text"
+
+
+def test_required_mode_constrains_a_fenced_call() -> None:
+    g = parse_grammar(tool_call_grammar(SIX_TOOLS, require_call=True) or "")
+    ok = '```json\n[{"name": "bash", "arguments": {"command": "ls"}}]\n```'
+    bad = '```json\n[{"name": "bash", "arguments": {"cmd": "ls"}}]\n```'
+    assert g.accepts(ok) is True
+    assert g.accepts(bad) is False
+
+
+def test_a_tool_name_then_whitespace_and_a_brace_is_unreachable(grammar) -> None:
+    """The guard spans optional whitespace between the name and `{` / `(`."""
+    for pseudo in (
+        'write\n{"path": "x"}',
+        'write\t({"path": "x"})',
+        'Write  {"path": "x"}',
+    ):
+        assert grammar.accepts(pseudo) is False, pseudo
+        assert parse_worker_reply(pseudo, SIX_TOOLS).kind == "text", pseudo
+
+
+def test_a_tool_name_followed_by_other_punctuation_stays_prose(grammar) -> None:
+    for prose in ("write: a file", "write, then read", "write [this] down"):
+        assert grammar.accepts(prose) is True, prose
+
+
+def test_a_prefixed_call_with_whitespace_and_a_capital_is_still_a_call(grammar) -> None:
+    call = 'Write  {"name": "write", "arguments": {"file_path": "index.html"}}'
+    assert grammar.accepts(call) is True
+    assert parse_worker_reply(call, SIX_TOOLS).kind == "tool_calls"
+
+
+@pytest.mark.parametrize("name", ['my"tool', "back\\slash", "line\nbreak", "tab\tname"])
+def test_a_tool_name_with_json_escapes_is_grammatical_and_parsed(name: str) -> None:
+    """The grammar must match the JSON-escaped bytes a valid call carries."""
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": name,
+                "parameters": {"type": "object", "properties": {}},
+            },
+        }
+    ]
+    text = tool_call_grammar(tools)
+    assert text is not None
+    g = parse_grammar(text)
+    call = json.dumps([{"name": name, "arguments": {}}])
+    assert g.accepts(call) is True
+    reply = parse_worker_reply(call, tools)
+    assert reply.kind == "tool_calls"
+    assert reply.tool_calls[0]["function"]["name"] == name
+
+
+@pytest.mark.parametrize("key", ['a"b', "a\\b", "line\nbreak", "tab\tkey"])
+def test_argument_keys_with_json_escapes_are_grammatical_and_parsed(key: str) -> None:
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "run",
+                "parameters": {
+                    "type": "object",
+                    "properties": {key: {"type": "string"}},
+                },
+            },
+        }
+    ]
+    text = tool_call_grammar(tools)
+    assert text is not None
+    g = parse_grammar(text)
+    call = json.dumps([{"name": "run", "arguments": {key: "v"}}])
     assert g.accepts(call) is True
     assert parse_worker_reply(call, tools).kind == "tool_calls"

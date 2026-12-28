@@ -14,6 +14,8 @@ import httpx
 
 from outfall import __version__
 from outfall.contracts.tool_calls import arguments_text, normalize_tool_calls
+from outfall.core.policy import model_max_output_tokens
+from outfall.providers.health import raise_for_status_detail, redact_error_text, register_secret
 
 from .base import (
     IRemoteProvider,
@@ -31,7 +33,6 @@ from .sse import iter_sse_json
 USER_AGENT = f"outfall/{__version__}"
 
 DEFAULT_OPENAI_BASE = "https://api.openai.com/v1"
-MAX_TOKENS = 4096
 TEMPERATURE = 0.1
 
 #: Host-side transient statuses. 429 is deliberately absent: the registry owns
@@ -74,13 +75,17 @@ class OpenAICompatConfig:
     #: Default `reasoning_effort` for this provider's calls; a caller-level
     #: option still wins. None sends no field.
     reasoning_effort: str | None = None
-    #: Default sampling temperature. None keeps TEMPERATURE (0.1); a host that
-    #: accepts only one value (SubQ requires 1) sets it in its provider config.
+    #: Fixed sampling temperature constraint for this provider. When set it is
+    #: always sent and wins over any caller-supplied value — some hosts accept
+    #: only one value (SubQ Savant requires 1.0). None uses the caller value
+    #: when given, else TEMPERATURE (0.1).
     temperature: float | None = None
     #: Retry a transient 5xx before failing. Off by default: a registry-managed
     #: remote should fail over to another account instead. The single-host
     #: worker turns it on.
     retry_transient: bool = False
+    #: Optional provider/model maximum output-token limit (config maxOutputTokens).
+    max_output_tokens: int | None = None
 
 
 class OpenAICompatProvider(IRemoteProvider):
@@ -89,6 +94,7 @@ class OpenAICompatProvider(IRemoteProvider):
     def __init__(self, config: OpenAICompatConfig) -> None:
         self.name = config.name
         self._config = config
+        register_secret(config.api_key)
         self._client = httpx.AsyncClient(
             base_url=config.base_url or DEFAULT_OPENAI_BASE,
             headers={
@@ -117,9 +123,9 @@ class OpenAICompatProvider(IRemoteProvider):
         """
         try:
             res = await self._client.get("/models", timeout=3.0)
-            res.raise_for_status()
+            await raise_for_status_detail(res)
         except Exception as err:
-            return str(err) or type(err).__name__
+            return redact_error_text(str(err)) or type(err).__name__
         return None
 
     async def call(
@@ -130,16 +136,27 @@ class OpenAICompatProvider(IRemoteProvider):
     ) -> ProviderCallResult:
         opts = options or ProviderCallOptions()
         start = time.perf_counter()
+        # Provider config temperature is a fixed constraint (SubQ Savant
+        # requires 1.0); it wins over a caller-supplied value.
+        pinned_temp = self._config.temperature
+        temp = pinned_temp if pinned_temp is not None else opts.temperature
         base: dict[str, Any] = {
             "model": model,
             "messages": messages,
-            "max_tokens": opts.max_tokens or MAX_TOKENS,
-            "temperature": (
-                opts.temperature
-                if opts.temperature is not None
-                else (self._config.temperature if self._config.temperature is not None else TEMPERATURE)
-            ),
+            "temperature": temp if temp is not None else TEMPERATURE,
         }
+        # No artificial default ceiling (ADR-016): when the caller/operator did
+        # not supply a cap, omit `max_tokens` so the provider/model default
+        # applies. An explicit cap (including a literal 0 from a direct caller)
+        # is sent unchanged rather than replaced by `or`, clamped to the
+        # provider/model maximum so it cannot exceed what the model accepts.
+        if opts.max_tokens is not None:
+            model_max = model_max_output_tokens(
+                model,
+                provider_type=self.type,
+                configured=self._config.max_output_tokens,
+            )
+            base["max_tokens"] = min(opts.max_tokens, model_max)
         # OpenAI's chat schema has no top_k; sending it to a strict
         # OpenAI-compatible provider is a 400, not a hint. Anthropic and the
         # local llama.cpp host apply it where their wire supports it.
@@ -187,7 +204,7 @@ class OpenAICompatProvider(IRemoteProvider):
                     if resp.status_code in RETRYABLE_STATUS and _attempt + 1 < attempts:
                         await _retry_delay(_attempt, resp)
                         continue
-                    resp.raise_for_status()
+                    await raise_for_status_detail(resp)
                     async for chunk in iter_sse_json(resp.aiter_text()):
                         c_model = chunk.get("model")
                         if c_model:
@@ -238,7 +255,7 @@ class OpenAICompatProvider(IRemoteProvider):
                 if resp.status_code in RETRYABLE_STATUS and _attempt + 1 < attempts:
                     await _retry_delay(_attempt, resp)
                     continue
-                resp.raise_for_status()
+                await raise_for_status_detail(resp)
                 break
             data = resp.json()
             actual_model = data.get("model") or model
@@ -264,4 +281,4 @@ class OpenAICompatProvider(IRemoteProvider):
         )
 
 
-__all__ = ["DEFAULT_OPENAI_BASE", "MAX_TOKENS", "OpenAICompatConfig", "OpenAICompatProvider", "TEMPERATURE"]
+__all__ = ["DEFAULT_OPENAI_BASE", "OpenAICompatConfig", "OpenAICompatProvider", "TEMPERATURE"]

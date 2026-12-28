@@ -271,17 +271,26 @@ class VllmRunner:
 
     @staticmethod
     def _signal(proc: asyncio.subprocess.Process, sig: signal.Signals) -> None:
-        """Signal the whole process group, so vLLM's engine workers stop too."""
-        try:
-            os.killpg(os.getpgid(proc.pid), sig)
-        except OSError:
+        """Signal the whole process group, so vLLM's engine workers stop too.
+
+        POSIX has process groups; Windows does not — there `proc.terminate()`
+        (or kill) is the whole tree we own, and SIGKILL does not exist.
+        """
+        killpg = getattr(os, "killpg", None)
+        getpgid = getattr(os, "getpgid", None)
+        if killpg is not None and getpgid is not None:
             try:
-                if sig == signal.SIGTERM:
-                    proc.terminate()
-                else:
-                    proc.kill()
-            except ProcessLookupError:
+                killpg(getpgid(proc.pid), sig)
+                return
+            except OSError:
                 pass
+        try:
+            if sig == signal.SIGTERM:
+                proc.terminate()
+            else:
+                proc.kill()
+        except ProcessLookupError:
+            pass
 
     async def stop(self) -> None:
         proc = self._proc
@@ -293,7 +302,7 @@ class VllmRunner:
         try:
             await asyncio.wait_for(proc.wait(), timeout=12)
         except TimeoutError:
-            self._signal(proc, signal.SIGKILL)
+            self._signal(proc, getattr(signal, "SIGKILL", signal.SIGTERM))
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(proc.wait(), timeout=3)
 

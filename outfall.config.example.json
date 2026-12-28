@@ -34,13 +34,12 @@
         "taskPattern": "refactor|architecture|design",
         "provider": "deepseek",
         "model": "deepseek-chat",
-        "maxCost": 0.1,
         "maxIterations": 3,
         "fallback": [{ "provider": "claude", "model": "claude-sonnet-4-20250514" }]
       }
     ],
     "fallback": [{ "provider": "deepseek", "model": "deepseek-chat" }],
-    "defaults": { "maxCost": 0.1, "maxIterations": 3, "timeoutSec": 120 }
+    "defaults": { "maxIterations": 3, "timeoutSec": 120 }
   },
   "privacy": {
     "enabled": true,

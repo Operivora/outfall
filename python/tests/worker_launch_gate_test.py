@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import pathlib
 import stat
+import sys
 
 import httpx
 import pytest
@@ -173,6 +174,7 @@ async def test_the_launch_path_surfaces_the_runners_reason(tmp_path) -> None:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the adopted fake binary is a POSIX shell script")
 async def test_acquire_runtime_adopts_the_binary_and_records_a_task(tmp_path, monkeypatch) -> None:
     class StubRouter:
         local = None

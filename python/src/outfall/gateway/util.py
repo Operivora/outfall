@@ -79,6 +79,8 @@ def anthropic_error(status: int, message: str, error_type: str = "invalid_reques
 #: The one refusal message for a private request that named the teacher path.
 #: Shared so the three wire surfaces cannot drift on the wording.
 PRIVATE_ASK_MESSAGE = "private mode forbids the teacher path"
+#: And for a private request that explicitly selected a remote model.
+PRIVATE_REMOTE_MESSAGE = "private mode forbids selecting a remote model"
 
 
 def private_ask_refusal(private: bool, target: dict[str, Any]) -> str | None:
@@ -93,6 +95,23 @@ def private_ask_refusal(private: bool, target: dict[str, Any]) -> str | None:
     return None
 
 
+def private_remote_refusal(private: bool, target: dict[str, Any]) -> str | None:
+    """The 400 message when a private request selected a remote model, else None.
+
+    Selecting `provider/model` (or a model id that resolves to an enabled remote)
+    is an outbound request even on a prose turn; a private marker forbids it
+    before the worker or any stream starts, with no crossing record.
+    """
+    if private and target.get("mode") == "remote":
+        return PRIVATE_REMOTE_MESSAGE
+    return None
+
+
+def private_target_refusal(private: bool, target: dict[str, Any]) -> str | None:
+    """Any private-path refusal that must be a JSON 400 before SSE starts."""
+    return private_ask_refusal(private, target) or private_remote_refusal(private, target)
+
+
 def split_chunks(text: str, size: int = 32) -> list[str]:
     if size <= 0:
         return [text]
@@ -102,6 +121,26 @@ def split_chunks(text: str, size: int = 32) -> list[str]:
 
 def num(v: Any) -> int | float | None:
     return v if isinstance(v, (int, float)) and math.isfinite(v) else None
+
+
+def max_tokens_value(value: Any, field: str) -> tuple[int | None, str | None]:
+    """Validate a caller's output-token cap at the wire boundary.
+
+    `None`/absent means "no Outfall cap": the caller did not request a limit,
+    so the provider/model default applies (the local worker still applies its
+    own runaway guard). Anything else must be a positive integer: `0` or a
+    negative value is a cap that cannot produce a token, and a non-integer
+    (including a JSON boolean, which Python's `int` check would otherwise
+    accept) is a malformed request. Refusing here keeps the ledger and the
+    provider from disagreeing about the cap that was sent.
+    """
+    if value is None:
+        return None, None
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None, f"{field} must be a positive integer"
+    if value <= 0:
+        return None, f"{field} must be a positive integer greater than 0"
+    return value, None
 
 
 def tokens_before(router: Any) -> dict[str, int]:
@@ -235,7 +274,7 @@ def route_summary(result: Any, router: Any) -> dict[str, Any]:
     if getattr(result, "tool_calls", None):
         route = "tool"
         model = router.local.model_id if router.local else model
-    gated = bool(router.sanitizer is not None and not getattr(router.config, "legacy_delegation", False))
+    gated = router.sanitizer is not None
     summary: dict[str, Any] = {
         "route": route,
         "provider": provider,
@@ -321,3 +360,54 @@ async def pump_until_done(queue: asyncio.Queue[str], task: asyncio.Task[Any]) ->
             getter.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await getter
+
+
+# Fields of a successful launch result that describe the applied worker plan.
+# Kept together so `/api/runners` and `/api/status` expose the same shape.
+PLAN_RESULT_KEYS = (
+    "nCtx",
+    "nGpuLayers",
+    "gpuLayersExplicit",
+    "kvCacheType",
+    "flashAttention",
+    "note",
+    "deviceWarning",
+    "runner",
+    "endpoint",
+)
+
+
+def remember_worker_plan(router: Any, result: dict[str, Any] | None) -> None:
+    """Remember the plan the last successful launch applied to this router."""
+    if not result or not result.get("ok"):
+        return
+    router._last_worker_plan = {
+        key: result[key] for key in PLAN_RESULT_KEYS if key in result
+    }
+    if "gpuLayersExplicit" in result:
+        local = getattr(getattr(router, "config", None), "local", None)
+        if local is not None and hasattr(local, "gpu_layers_explicit"):
+            with contextlib.suppress(Exception):
+                local.gpu_layers_explicit = bool(result["gpuLayersExplicit"])
+
+
+def worker_plan_fields(router: Any) -> dict[str, Any]:
+    """The plan fields a status/snapshot worker dict should carry.
+
+    Falls back to the configured selection when no launch ran in this process
+    (`nCtx`, `nGpuLayers`, `gpuLayersExplicit`), and reports `note` /
+    `deviceWarning` as None when unknown so the keys are stable for readers.
+    """
+    plan = getattr(router, "_last_worker_plan", None) or {}
+    local = getattr(getattr(router, "config", None), "local", None)
+    fields: dict[str, Any] = {}
+    if local is not None:
+        fields["nCtx"] = plan.get("nCtx", getattr(local, "n_ctx", None))
+        fields["nGpuLayers"] = plan.get("nGpuLayers", getattr(local, "n_gpu_layers", None))
+        fields["gpuLayersExplicit"] = bool(
+            plan.get("gpuLayersExplicit", getattr(local, "gpu_layers_explicit", False))
+        )
+        fields["runner"] = plan.get("runner")
+    for key in ("kvCacheType", "flashAttention", "note", "deviceWarning"):
+        fields[key] = plan.get(key)
+    return fields

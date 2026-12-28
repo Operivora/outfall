@@ -56,6 +56,8 @@ Stages (run in order; each can be run alone):
 
 Options:
   --base <hf-id>      Override the base model (default: chosen from your hardware)
+  --native            Use the native chat/tool dataset (worker_outfall_qwen4.jsonl);
+                      automatic for Qwen4 bases, or set OUTFALL_DATASET_KIND=native
   --out <dir>         Working directory   (default: ~/.outfall/worker)
   --name <name>       Name for the exported GGUF   (default: outfall-worker)
   --epochs <n>        Override epoch count
@@ -79,7 +81,8 @@ async def main(args: list[str], config: str | None = None) -> None:
     out_dir = _out_dir(args)
     name = _opt(args, "--name", "outfall-worker") or "outfall-worker"
     data_dir = out_dir / "data"
-    plan = worker_train.plan_model(_opt(args, "--base"))
+    native = True if _flag(args, "--native") else None
+    plan = worker_train.plan_model(_opt(args, "--base"), native=native)
     epochs = _opt(args, "--epochs")
     if epochs:
         plan.epochs = int(epochs)
@@ -113,13 +116,25 @@ async def main(args: list[str], config: str | None = None) -> None:
         results["data"] = info
         print(f"   {info['total']} examples, {info['train']} train / {info['test']} held-out")
         print(f"   {info['kinds']}")
-        print("   validated: every label parses and survives the gate\n")
+        print("   validated: every label parses and survives the gate")
+        qwen4 = info.get("qwen4")
+        if qwen4:
+            print(f"   native: {qwen4['rows']} Qwen4 rows -> {qwen4['path']}")
+        print()
 
     if "fit" in stages:
-        if not (data_dir / "worker_identity.jsonl").exists():
+        active_dataset = data_dir / worker_train.dataset_filename(plan.dataset_kind)
+        if not active_dataset.exists():
+            if plan.dataset_kind == "native":
+                print(
+                    f"   no native dataset at {active_dataset} — build and validate "
+                    "worker_outfall_qwen4.jsonl first",
+                    file=sys.stderr,
+                )
+                raise SystemExit(2)
             print("   no dataset yet — running the data stage", file=sys.stderr)
             results["data"] = worker_train.stage_dataset(data_dir)
-        print(f"-> training ({plan.device}, {plan.dtype}) — this is the slow part")
+        print(f"-> training ({plan.device}, {plan.dtype}, {plan.dataset_kind}) — this is the slow part")
         try:
             info = worker_train.train(plan, data_dir, out_dir)
         except RuntimeError as err:

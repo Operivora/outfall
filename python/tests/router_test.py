@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import re
 
+import pytest
+
 from outfall.core.brief import inspect_brief
 from outfall.core.router import WORKER_EXAMPLES, ChatMessagesOptions, ChatOptions, Outfall, RouterDeps
 
@@ -49,13 +51,13 @@ async def test_delegates_when_worker_emits_delegate(tmp_path) -> None:
     assert summary.total.cost == 0.01
 
 
-async def test_delegation_spend_is_bounded_by_a_real_token_cap(tmp_path) -> None:
-    """The bound on a remote call is enforced, not requested in prose.
+async def test_without_pricing_the_remote_delegation_stays_uncapped(tmp_path) -> None:
+    """A dollar budget with no price table has nothing to convert.
 
     `maxCost` used to be interpolated into the prompt as "stay within a $X
-    budget" and then never checked — the model was asked to self-police a number
-    nothing measured. The enforceable quantity is tokens, so the cap is passed to
-    the provider as a hard limit.
+    budget" and then never checked. The enforceable quantity is tokens; without
+    pricing configured the default is uncapped (no artificial cap), and the cap
+    is still not a sentence in the prompt.
     """
     local = FakeLocal(["DELEGATE deep work"])
     remote = FakeRemote("claude")
@@ -67,11 +69,11 @@ async def test_delegation_spend_is_bounded_by_a_real_token_cap(tmp_path) -> None
     await router.chat("do something hard")
 
     opts = remote.options[0]
-    assert opts is not None and opts.max_tokens == 4096
+    assert opts is not None and opts.max_tokens is None
     prompt = remote.calls[0]["messages"][1]["content"]
-    # The provider receives the worker's handover verbatim. The cap is enforced
-    # by `ProviderCallOptions`, not requested as prose — a model cannot police a
-    # number it does not measure.
+    # The provider receives the worker's handover verbatim. Without a cap the
+    # provider/model default applies — a model cannot police a number it does
+    # not measure, and no default cap is invented.
     assert prompt == "deep work"
     assert "$0.1 budget" not in prompt
     assert "4096 tokens" not in prompt
@@ -342,22 +344,42 @@ _REMOTE_WORKER_PROMPT_LINES = [
     "briefly. Do not describe what you would do; just answer.",
     "",
     "Delegate when the request needs a whole component, page or app, more than about",
-    "20 lines of code, a long document, research, or a decision you are not sure of.",
+    "20 lines of code, multi-file work, architecture, design, migration or refactor,",
+    "unfamiliar debugging, research, analysis, long-form writing, or a decision you",
+    "are not sure of.",
     "Reply with exactly one line and nothing else:",
     "",
     "DELEGATE <the task, written for someone who cannot see this machine>",
     "",
-    "That line is the only thing the external model sees, so it must contain the work",
-    "itself: what to produce, the language and technique involved, and the failure to",
-    "fix. Write it as a complete, actionable task.",
+    "Rewrite the task in your own words for a specialist who cannot see this machine;",
+    "do not copy the user's message or paste the whole request verbatim.",
+    "That line is the only thing the external model sees, so write it as a complete,",
+    "actionable brief. It must include:",
+    "- the goal: what to produce or solve;",
+    "- concrete facts and context: language or framework, exact error text, inputs and",
+    "  expected outputs, what was already tried;",
+    "- hard constraints the result must obey;",
+    "- what \"done\" looks like: how the result will be judged or accepted;",
+    "- the output format the receiver needs.",
+    "State requirements, not procedure — do not tell the specialist how to think step",
+    "by step. There is no artificial length limit; write as much as the brief needs.",
+    "The router attaches any material the brief refers to, so the line itself stays one",
+    "line.",
     "",
-    "Leave out anything that describes the machine rather than the problem — file",
-    "paths, repository and project names, hostnames, internal addresses, ticket ids.",
+    "Remove or generalise private details before it leaves: names, emails, file paths,",
+    "repository and project names, hostnames, IPs, internal addresses, ticket IDs,",
+    "keys and client names.",
     "Not 'refactor src/auth/login.ts in the acme-portal repo' but 'refactor an",
     "authentication module that sends full card numbers to a payments API'. The second",
     "is fully actionable; the first only describes the user's setup.",
+    "Bad: DELEGATE here is the user's message copied word for word with names, paths",
+    "and IDs.",
+    "Good: DELEGATE Create a one-page lesson for a new cafe worker on handling an angry",
+    "customer. Goal: ready-to-use training page. Include steps, do/don't phrases and a",
+    "role-play exchange. Constraints: plain text, no company names. Done when a new",
+    "worker can follow it. Output: one page, plain text.",
     "",
-    "Short answers you are confident in stay here.",
+    "Easy answers you are confident in stay here.",
     "",
     "Anything you write here stays on this machine. Sensitive values (keys, emails,",
     "personal data) are removed before anything is sent.",
@@ -419,3 +441,298 @@ async def test_worker_examples_never_appear_when_delegation_is_not_offered(tmp_p
 
     solo = await Outfall.init(config, RouterDeps(local=FakeLocal(["ok"])))
     assert "Example 1" not in solo.default_worker_prompt("x")
+
+
+# ---------------------------------------------------------------------------
+# Template-token tolerance + display hygiene (handoff 2026-12-26)
+# ---------------------------------------------------------------------------
+
+_H01_TASK = (
+    "We're a 40-person recruiting agency and we're losing clients to cheaper "
+    "competitors. Give me a practical 90-day plan to reposition the business and "
+    "keep our existing clients."
+)
+_H01_BRIEF = (
+    "Create a 90-day repositioning plan for a 40-person recruiting agency losing "
+    "clients to cheaper competitors. Goal: reposition business, retain existing "
+    "clients, and avoid losing more. Context: agency size, client loss due to price. "
+    "Constraints: practical, 90-day timeline, keep existing clients, avoid further "
+    "loss. Output: actionable plan with weekly milestones, key actions, responsible "
+    "roles, metrics. No code. No architecture. Just concise plan."
+)
+_H02_TASK = (
+    "Design a data model and rollout plan for a multi-tenant appointment booking "
+    "system used by 200 dental clinics. Cover tenants, patients, appointments, "
+    "double-booking prevention, and how to roll it out safely."
+)
+_H02_BRIEF = (
+    "Design a multi-tenant appointment booking system for 200 dental clinics. Goal: "
+    "a tenant/patient/appointment data model plus a safe rollout plan. Include "
+    "double-booking prevention, rollout phases, rollback steps and alerting criteria. "
+    "Output: concise tables and numbered phases."
+)
+_H04_TASK = (
+    "Write a one-page go-to-market plan for a premium dog-walking subscription in "
+    "Austin, Texas. Include target customer, pricing, first 10 customers, and a "
+    "$2,000 monthly budget split."
+)
+_H04_BRIEF = (
+    "Create a concise one-page Go-to-Market Plan for a premium dog-walking "
+    "subscription in Austin, Texas. The plan must include: target customer profile, "
+    "pricing structure, initial 10 customers, and a $2,000 monthly budget allocation "
+    "across key activities. Provide clear sections and concise bullet points. The "
+    "output should be a single page suitable for executive review."
+)
+_BT = chr(96)
+_TEMPLATE_MARKERS = (
+    "<|",
+    "</task",
+    f"</{_BT}think{_BT}>",
+    f"</{_BT}{_BT}>",
+    "</assistant>",
+)
+
+
+@pytest.mark.parametrize(
+    ("task", "raw", "expected"),
+    [
+        (_H01_TASK, f"DELEGATE<|task|>{_H01_BRIEF}", _H01_BRIEF),
+        (_H02_TASK, f"<|assistant|>DELEGATE<|task|>{_H02_BRIEF}", _H02_BRIEF),
+        (
+            _H04_TASK,
+            f"DELEGATE<|task|>{_H04_BRIEF}\n</task>>\n</think>\n"
+            f"DELEGATE<|task|>{_H04_BRIEF}\n</task>",
+            _H04_BRIEF,
+        ),
+        (
+            _H04_TASK,
+            f"DELEGATE<|task|>{_H04_BRIEF}</task>> DELEGATE<|task|>{_H04_BRIEF}",
+            _H04_BRIEF,
+        ),
+    ],
+)
+async def test_tagged_delegate_shapes_delegate_with_a_clean_brief(
+    tmp_path, task: str, raw: str, expected: str  # noqa: ANN001
+) -> None:
+    """H01/H02/H04-like `DELEGATE<|task|>brief` replies parse and stay clean."""
+    local = FakeLocal([raw])
+    remote = FakeRemote("claude", result="specialist answer")
+    router = await Outfall.init(_cfg_path(tmp_path), RouterDeps(local=local, remotes=[remote]))
+
+    res = await router.chat(task)
+
+    assert res.crossed is True
+    assert len(remote.calls) == 1
+    sent = remote.calls[0]["messages"][1]["content"]
+    assert sent == expected
+    sent_event = next(e for e in res.events if e.type == "delegation_sent")
+    assert sent_event.data.get("reason") == expected
+    assert not any(e.type == "crossing_skipped" for e in res.events)
+    payload = res.text + json.dumps([e.data for e in res.events])
+    for marker in _TEMPLATE_MARKERS:
+        assert marker not in sent
+        assert marker not in payload
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        f"DELEGATE<|task|>{_H02_TASK}",
+        f"DELEGATE<|task|>{_H02_TASK}</task>",
+        f"DELEGATE<|task|>{_H02_TASK}\n</task>>\n</think>\n"
+        f"DELEGATE<|task|>{_H02_TASK}\n</task>",
+    ],
+)
+async def test_template_tags_do_not_bypass_the_whole_task_guard(
+    tmp_path, raw: str  # noqa: ANN001
+) -> None:
+    """The H02 copy-with-tags shape is refused as whole_task, with a clean transcript."""
+    answer = "I will answer it locally. " + ("Plan details and rollout phases. " * 30)
+    local = FakeLocal([raw, answer.strip()])
+    remote = FakeRemote("claude")
+    router = await Outfall.init(_cfg_path(tmp_path), RouterDeps(local=local, remotes=[remote]))
+
+    res = await router.chat(_H02_TASK)
+
+    assert remote.calls == []
+    assert res.crossed is False
+    assert res.text == answer.strip()
+    assert any(
+        e.type == "crossing_skipped" and e.data.get("reason") == "whole_task"
+        for e in res.events
+    )
+    # The corrective transcript and injected nudge carry no template debris.
+    assert len(local.prompt_history) == 2
+    assistant = local.prompt_history[1][-2]["content"]
+    nudge = local.prompt_history[1][-1]["content"]
+    for marker in _TEMPLATE_MARKERS:
+        assert marker not in assistant
+        assert marker not in nudge
+
+
+async def test_a_brief_that_mentions_the_word_delegate_is_not_truncated(tmp_path) -> None:
+    task = "Explain how to delegate work to a team and what to delegate."
+    brief = (
+        "Write a short guide on how to delegate work to a team; goal=clear steps, "
+        "constraints=no jargon, done when a new manager can apply it, output=bullets."
+    )
+    local = FakeLocal([f"DELEGATE {brief}"])
+    remote = FakeRemote("claude", result="guide")
+    router = await Outfall.init(_cfg_path(tmp_path), RouterDeps(local=local, remotes=[remote]))
+
+    res = await router.chat(task)
+
+    assert res.crossed is True
+    assert remote.calls[0]["messages"][1]["content"] == brief
+
+
+async def test_q6_template_only_reply_never_surfaces(tmp_path) -> None:
+    local = FakeLocal(["<|deploy|>"])
+    remote = FakeRemote("claude")
+    router = await Outfall.init(_cfg_path(tmp_path), RouterDeps(local=local, remotes=[remote]))
+
+    res = await router.chat("Rewrite this message politely")
+
+    assert remote.calls == []
+    assert res.crossed is False
+    assert "deploy" not in res.text
+    assert "no handover" in res.text.lower()
+    payload = res.text + json.dumps([e.data for e in res.events])
+    for marker in _TEMPLATE_MARKERS:
+        assert marker not in payload
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (
+            "Please send me the invoice by Friday.<|<|task_end|>\n\n"
+            "<|start|><|task_end|>\n\n<|assistant|>Please send me the invoice by "
+            "Friday.<|<|task_end|>",
+            "Please send me the invoice by Friday.",
+        ),
+        (
+            "Send me the report as soon as possible; I need it by yesterday.</assistant>",
+            "Send me the report as soon as possible; I need it by yesterday.",
+        ),
+        ("<|assistant|>Paris<|task_end|>Paris", "Paris"),
+        ("<|deploy|>Austin", "Austin"),
+        ("Reasoning</think>Final answer", "Reasoning Final answer"),
+    ],
+)
+async def test_worker_prose_display_has_no_template_tokens(
+    tmp_path, raw: str, expected: str  # noqa: ANN001
+) -> None:
+    local = FakeLocal([raw])
+    remote = FakeRemote("claude")
+    router = await Outfall.init(_cfg_path(tmp_path), RouterDeps(local=local, remotes=[remote]))
+
+    res = await router.chat("Rewrite it")
+
+    assert res.text == expected
+    assert remote.calls == []
+    payload = res.text + json.dumps([e.data for e in res.events])
+    for marker in _TEMPLATE_MARKERS:
+        assert marker not in payload
+
+
+async def test_relay_text_display_has_no_template_tokens(tmp_path) -> None:
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "bash",
+                "description": "Run a shell command",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"command": {"type": "string"}},
+                },
+            },
+        }
+    ]
+    local = FakeLocal(["<|assistant|>Listed the files.<|task_end|>Listed the files."])
+    remote = FakeRemote("claude")
+    router = await Outfall.init(_cfg_path(tmp_path), RouterDeps(local=local, remotes=[remote]))
+
+    res = await router.chat_messages(
+        [{"role": "user", "content": "list files"}], ChatMessagesOptions(tools=tools)
+    )
+
+    assert res.text == "Listed the files."
+    payload = res.text + json.dumps([e.data for e in res.events])
+    for marker in _TEMPLATE_MARKERS:
+        assert marker not in payload
+
+
+async def test_relay_template_only_text_becomes_a_note_not_a_tag(tmp_path) -> None:
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "bash",
+                "description": "Run a shell command",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"command": {"type": "string"}},
+                },
+            },
+        }
+    ]
+    local = FakeLocal(["<|deploy|>"])
+    remote = FakeRemote("claude")
+    router = await Outfall.init(_cfg_path(tmp_path), RouterDeps(local=local, remotes=[remote]))
+
+    res = await router.chat_messages(
+        [{"role": "user", "content": "list files"}], ChatMessagesOptions(tools=tools)
+    )
+
+    assert "<|" not in res.text
+    assert "deploy" not in res.text
+    assert res.text.strip()
+
+
+async def test_a_real_local_provider_repeated_echo_is_refused(tmp_path) -> None:
+    """Provider hygiene cuts at the shared turn token; the guard still refuses."""
+    from outfall.core.handover import GOOD_PROMPT_EXAMPLE
+    from outfall.providers.local.remote_worker import RemoteWorkerProvider
+
+    slot = "<the task, written for someone who cannot see this machine>"
+    good = GOOD_PROMPT_EXAMPLE.replace("\n", " ")
+    raws = (
+        f"DELEGATE {slot}<|task_end|>DELEGATE {slot}",
+        f"DELEGATE {slot}<|deploy|>DELEGATE {slot}",
+        f"DELEGATE Good：{good}",
+    )
+    for i, raw in enumerate(raws):
+        case = tmp_path / f"case{i}"
+        case.mkdir()
+        local = RemoteWorkerProvider(FakeRemote("worker-host", result=raw), "worker-model")
+        await local.load("worker-model")
+        remote = FakeRemote("claude", result="A lesson for a new worker.")
+        router = await Outfall.init(_cfg_path(case), RouterDeps(local=local, remotes=[remote]))
+        try:
+            res = await router.chat("build a landing page for our product")
+        finally:
+            await router.stop()
+        assert remote.calls == [], raw
+        assert res.crossed is False
+
+
+async def test_a_real_local_provider_prose_turn_marker_is_cut_once(tmp_path) -> None:
+    """Prose through a real provider displays one cut, matching raw classification."""
+    from outfall.providers.local.remote_worker import RemoteWorkerProvider
+
+    for i, raw in enumerate(
+        ("Paris<|task_end|>Paris", "Paris<|<|task_end|>Paris", "Paris<|deploy|>Paris")
+    ):
+        case = tmp_path / f"case{i}"
+        case.mkdir()
+        local = RemoteWorkerProvider(FakeRemote("worker-host", result=raw), "worker-model")
+        await local.load("worker-model")
+        router = await Outfall.init(_cfg_path(case), RouterDeps(local=local))
+        try:
+            res = await router.chat("what is the capital of france?")
+        finally:
+            await router.stop()
+        assert res.text == "Paris", raw
+        assert "<|" not in res.text

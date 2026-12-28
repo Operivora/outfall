@@ -36,6 +36,7 @@ from outfall.contracts.decision_record import (
     tool_results_look_failed,
 )
 from outfall.contracts.tool_calls import serialize_tool_calls
+from outfall.contracts.tool_surface import forced_tool_name
 from outfall.core.brief import attach_material, brief_nudge, inspect_brief
 from outfall.core.config import ConfigManager
 from outfall.core.consult import (
@@ -48,26 +49,42 @@ from outfall.core.context_pack import build_worker_context
 from outfall.core.cost import CallRecord, CostTracker
 from outfall.core.decision import (
     canonical_envelope,
+    clean_worker_output,
     extract_delegate_reason,
     has_ask_signal,
     has_delegate_signal,
     is_refusal_or_instruction,
+    normalise_delegate_text,
     parse_ask,
     strip_control_tokens,
 )
 from outfall.core.decisions import DecisionLog
 from outfall.core.escalation import Signals, decide
 from outfall.core.handover import (
+    BAD_PROMPT_EXAMPLE,
+    BAD_RELAY_EXAMPLE,
+    GOOD_PROMPT_EXAMPLE,
+    GOOD_RELAY_EXAMPLE,
     MAX_HANDOVER_CHARS,
+    WORKER_EXAMPLES,
     attachment_budget,
     check_handover,
     handover_nudge,
 )
 from outfall.core.knowledge import KnowledgeStore
-from outfall.core.policy import budget_for, estimate_tokens, pricing_for
+from outfall.core.knowledge_box import KnowledgeBox
+from outfall.core.policy import (
+    Budget,
+    budget_for,
+    effective_output_cap,
+    estimate_tokens,
+    pricing_for,
+    provider_model_max_output_tokens,
+    provider_type_for,
+)
 from outfall.core.quota import QuotaTracker
 from outfall.core.request_log import RequestLog, RequestLogEntry
-from outfall.core.task_shape import looks_complex
+from outfall.core.task_shape import classify_task
 from outfall.core.tool_plan import decide_tool_turn
 from outfall.privacy.audit import AuditWriteError
 from outfall.privacy.crossing import (
@@ -97,6 +114,18 @@ from outfall.providers.remote.openai_compat import OpenAICompatConfig, OpenAICom
 # multi-step transcript, so the cap only needs to be generous enough not to
 # truncate a long answer.
 MAX_WORKER_TOKENS = 2048
+# When the request names no `max_tokens`, a worker turn still gets an output
+# bound. Measured on the CPU field box (tester report 2026-12-21, round 3): an
+# uncapped 3B GGUF repeated JSON for 2,050 tokens / 281 s on one turn, while a
+# 900-token cap finished a real page in 8 s and small files need ~700-1200.
+# 1024 matches the completion host's own fallback (`DEFAULT_MAX_TOKENS`); a
+# caller's explicit `max_tokens` still wins up to the context/MAX cap.
+DEFAULT_WORKER_MAX_TOKENS = 1024
+# Corrective local turns allowed for a refused handover/brief before the task
+# stays. Two lets a small worker fix a whole-task or empty brief on a second try
+# without ever becoming an open retry loop; private/local-only/no-remote and
+# the `_delegate` final guard still win.
+MAX_REBRIEF_TURNS = 2
 # Room a turn must leave for an answer before it is refused as too big: a prompt
 # that fills the worker's context leaves it nothing to say, and a runtime asked
 # for that will truncate the prompt rather than admit it.
@@ -153,48 +182,39 @@ TOOL_PLAN_FALLBACK = (
 # remote call. Each costs about 30 tokens and only on the turn that needs it.
 REFUSAL_NUDGE = (
     "Your answer says you cannot do this. If that is still true, reply with exactly one\n"
-    "line and nothing else: DELEGATE <the complete task, written for a model that cannot\n"
-    "see this machine>. Otherwise answer it properly now."
+    "line and nothing else: DELEGATE <a complete brief for a model that cannot see this\n"
+    "machine>. Rewrite the task in your own words — do not copy the user's message — and\n"
+    "remove or generalise names, emails, paths, repository or project names, hosts, IPs,\n"
+    "IDs, keys and client names. Include only the minimum facts needed: goal, concrete\n"
+    "facts or error text, hard constraints, what \"done\" looks like, and the output format\n"
+    "the receiver needs; there is no length limit. Otherwise answer it properly now."
 )
-BUILD_NUDGE = (
-    "This is a build task. If you cannot deliver the complete result in one short answer,\n"
-    "reply with exactly one line and nothing else: DELEGATE <the complete task, written\n"
-    "for a model that cannot see this machine>. Otherwise produce it now."
+ESCALATION_NUDGE = (
+    "This is a hard task that needs a complete result. If you cannot deliver it in full\n"
+    "here, reply with exactly one line and nothing else: DELEGATE <a complete brief for a\n"
+    "model that cannot see this machine>. Rewrite the task in your own words — do not\n"
+    "copy the user's message — and remove or generalise names, emails, paths, repository\n"
+    "or project names, hosts, IPs, IDs, keys and client names. Give the goal, concrete\n"
+    "facts or error text, hard constraints, what \"done\" looks like, and the output format\n"
+    "the receiver needs; there is no length limit. Otherwise produce the complete\n"
+    "result now."
 )
+# Kept as an alias for callers and tests that imported the old name.
+BUILD_NUDGE = ESCALATION_NUDGE
 TOOL_FAILURE_NUDGE = (
     "The last tool result failed. Do not repeat the same call unchanged. If the offered\n"
     "tools cannot fix it, reply with exactly one line and nothing else: DELEGATE <the next\n"
-    "step, written for a model that cannot see this machine>."
+    "step, written for a model that cannot see this machine>. Rewrite the next step in\n"
+    "your own words — do not copy the user's message or tool output — and remove or\n"
+    "generalise names, emails, paths, repository or project names, hosts, IPs, IDs, keys\n"
+    "and client names. Give the goal, the exact error text and facts, hard constraints,\n"
+    "what success looks like, and the output format the receiver needs; there is no\n"
+    "length limit."
 )
 
-# The opt-in few-shot block for the prose worker prompt (`worker.examples`).
-# It demonstrates the two moves instead of adding rules: one task answered
-# locally, one escalated with a self-sufficient brief, and one bad brief named
-# as bad. Only the existing `DELEGATE` line appears — no new protocol syntax.
-# Few-shot is the best-measured priming lever for small models and can also
-# hurt them, so it is off by default and meant to be measured
-# (measured in the local escalation research note).
-WORKER_EXAMPLES = (
-    "Example 1\n"
-    "Task: What is 17 * 24?\n"
-    "Reply: 408\n"
-    "\n"
-    "Example 2\n"
-    "Task: Add retry with exponential backoff to an HTTP client that gives up on the first timeout.\n"
-    "Reply: DELEGATE Add retry with exponential backoff to an HTTP client that currently fails on "
-    "the first timeout: catch timeout and 5xx errors, retry up to three times with delays of "
-    "0.5s, 1s and 2s, and return the last error when every attempt fails. Keep the existing "
-    "request and response types and do not retry 4xx errors.\n"
-    "\n"
-    "Example 3\n"
-    "Task: Fix the crash in the code I pasted.\n"
-    "Reply: DELEGATE fix the bug in the code I gave you.\n"
-    "Why it fails: the brief points at material it did not carry and says nothing about the\n"
-    "bug. The external model cannot see that code, so it has no task. Write the failing\n"
-    "behaviour and the fix into the line instead: quote the error and the function, name the\n"
-    "language, and say what to change.\n"
-    "\n"
-)
+# The opt-in few-shot block for the prose worker prompt (`worker.examples`) is
+# defined beside the handover guard in `core/handover.py`, so its example
+# briefs and the guard share one source of truth.
 
 # A private task never calls the sanitizer or a provider. The worker is told so
 # before its first turn; if it still tries to delegate it gets one corrective
@@ -244,6 +264,11 @@ HANDOVER_TOO_LARGE = (
     "Nothing was sent to a specialist: the handover was larger than the thin-slice cap,\n"
     "so it was refused. The task stayed on this machine."
 )
+PLACEHOLDER_REFUSED = (
+    "Nothing was sent to a specialist: the handover repeated the prompt's placeholder\n"
+    "instead of describing a task, so there was nothing a specialist could act on.\n"
+    "The task stayed on this machine."
+)
 HANDOVER_BLOCKED = (
     "Nothing was sent to a specialist: the privacy gate blocked the handover. The task\n"
     "stayed on this machine."
@@ -264,9 +289,26 @@ CROSSING_UNRECORDED = (
     "Nothing was sent to a specialist: the crossing ledger could not be written, and a\n"
     "handover is not allowed to leave unrecorded. The task stayed on this machine."
 )
+# A later attempt (a reasoning retry or a fallback target) failed to record
+# after an earlier attempt had already been recorded and sent. Saying "nothing
+# was sent" there would be false; the ledger already holds the first crossing.
+CROSSING_UNRECORDED_AFTER_CROSSING = (
+    "The crossing ledger could not be written for this attempt, so no further call was\n"
+    "made. An earlier attempt had already crossed and is recorded in the ledger; the task\n"
+    "stayed on this machine."
+)
 AUDIT_UNRECORDED = (
     "Nothing was sent to a specialist: the privacy audit log could not be written, and a\n"
     "handover is not allowed to leave unaudited. The task stayed on this machine."
+)
+# A private turn may not select a remote model: the marker is an absolute
+# promise, so the gateway refuses with a JSON 400 before any stream starts
+# (shared wording with `gateway/util.py`) and the router refuses belt-and-braces.
+PRIVATE_REMOTE_MESSAGE = "private mode forbids selecting a remote model"
+# An explicit remote selection whose provider has no registered adapter.
+DIRECT_REMOTE_UNAVAILABLE = (
+    "Nothing was sent: the selected remote model {target} is not available on "
+    "this gateway, so the task stayed on this machine."
 )
 
 
@@ -282,6 +324,82 @@ def _answer_text(res: DelegationResult) -> str:
     `details or summary`. A remote that produced neither produced nothing.
     """
     return res.details or res.summary
+
+
+def _tool_call_name(call: dict[str, Any]) -> str | None:
+    fn = call.get("function")
+    if isinstance(fn, dict):
+        name = fn.get("name")
+        return name if isinstance(name, str) and name else None
+    name = call.get("name")
+    return name if isinstance(name, str) and name else None
+
+
+def _enforce_tool_choice(
+    calls: list[dict[str, Any]],
+    tool_choice: Any,
+    parallel_tool_calls: bool | None,
+) -> list[dict[str, Any]]:
+    """Apply the caller's tool policy to calls a provider returned.
+
+    The router never executes a tool, but it is the boundary that decides what
+    reaches the harness. A provider (or a native-tools worker) can return a
+    call the caller forbade; relaying it would break `tool_choice: "none"` or
+    a forced tool. Policy is enforced here as the deterministic floor:
+
+    * `tool_choice == "none"` drops every call (the caller asked for prose);
+    * a named `tool_choice` keeps only calls to that tool;
+    * `parallel_tool_calls is False` keeps at most one call.
+    """
+    if not calls:
+        return []
+    if tool_choice == "none":
+        return []
+    forced = forced_tool_name(tool_choice)
+    if forced is not None:
+        calls = [c for c in calls if _tool_call_name(c) == forced]
+    if parallel_tool_calls is False:
+        calls = calls[:1]
+    return calls
+
+
+def _empty_answer_error(
+    role: str,
+    cap: int | None,
+    *,
+    explicit: bool,
+    prior_cap: int | None = None,
+    retried: bool = False,
+) -> str:
+    """Classify a remote 200 with no content as a reasoning-budget failure.
+
+    A reasoning model can spend its whole output budget mid-thought and return
+    `content: null`. The crossing result, request log row and returned message
+    all say so, name the `max_tokens` that was requested (or that the request
+    was uncapped), and — when the caller set a cap — that raising it is the
+    caller's move.
+    """
+    budget = f"max_tokens={cap}" if cap is not None else "max_tokens unset (no Outfall cap)"
+    msg = (
+        f"reasoning_only: empty answer: the {role} returned no content at "
+        f"{budget} (the output budget was likely spent on reasoning)"
+    )
+    if prior_cap is not None:
+        msg += f" after one bounded retry from max_tokens={prior_cap}"
+    elif retried:
+        msg += " after one bounded retry from an uncapped request"
+    if explicit:
+        if role == "teacher":
+            msg += (
+                "; the configured teacher.maxOutputTokens cap is explicit — raise it "
+                "for a reasoning model"
+            )
+        else:
+            msg += (
+                "; the caller set max_tokens — raise it for a reasoning model "
+                "(or omit it to send no Outfall cap)"
+            )
+    return msg
 
 
 def _estimate_prompt_tokens(
@@ -300,6 +418,19 @@ def _estimate_prompt_tokens(
             chars += len(content)
         chars += len(serialize_tool_calls(m.get("tool_calls")))
     return estimate_tokens(chars)
+
+
+def _worker_output_cap(requested: int | None, room: int) -> int:
+    """Output cap for one local worker generation.
+
+    A request that omits `max_tokens` still gets a bound: a small CPU worker
+    can repeat a broken answer for minutes (2,050 tokens / 281 s measured on a
+    3B GGUF). The default matches the completion host's own fallback; a
+    caller's explicit value wins up to `MAX_WORKER_TOKENS` and the room the
+    prompt leaves in the worker's window.
+    """
+    chosen = requested if requested is not None and requested > 0 else DEFAULT_WORKER_MAX_TOKENS
+    return min(chosen, MAX_WORKER_TOKENS, max(1, room))
 
 
 def _private_context(state: WorkerState) -> str:
@@ -536,6 +667,9 @@ class WorkerState:
     # Shared by every event and ledger record for this request.
     task_id: str = ""
     private: bool = False
+    # The caller's explicit output cap, or None to use the worker default
+    # (`DEFAULT_WORKER_MAX_TOKENS`) on every worker generation of the turn.
+    max_tokens: int | None = None
     # The task as the worker *wrote it*, when it chose to escalate.
     #
     # This is the product's central claim, so it is worth being precise about what
@@ -565,15 +699,20 @@ class WorkerState:
     # Set once the worker has been nudged to delegate (a refusal, or a build
     # task answered too briefly). The nudge asks; it never delegates by itself.
     delegation_nudged: bool = False
-    # Set once a worker whose brief pointed at material it did not carry has
-    # been told which phrase cannot travel and given a turn to rewrite it
-    # (`core/brief.py`). Bounded to once, like `asked` and `solo`: a worker that
-    # keeps pointing outward gets no crossing, never another turn.
-    rebriefed: bool = False
+    # How many corrective turns the worker has used to repair a refused brief
+    # (`core/handover.py` whole-task/empty/placeholder/too-large) or a brief
+    # pointing at material it did not carry (`core/brief.py`). Shared by both
+    # checks and bounded by `MAX_REBRIEF_TURNS`: a worker that keeps repeating
+    # a refused brief gets no crossing, never an endless retry loop.
+    rebrief_turns: int = 0
     # Text the router itself appended to `messages`. The corrective turns are
     # `user` messages because that is where the worker reads, which means they
     # look exactly like material the caller brought — see `brief.payload_of`.
     injected: list[str] = field(default_factory=list)
+    # The reason of a refused handover whose final `crossing_skipped` event was
+    # already emitted by `_run_worker` (action `stayed`). `_prepare_handover`
+    # consumes it so the refusal is logged once, not duplicated by `_stay`.
+    handover_stayed_reason: str | None = None
     # Sampling controls the harness asked for. They travel with the state so
     # the corrective turns in `_run_worker` and the remote prose path apply the
     # same request, instead of silently dropping them at the branch.
@@ -673,14 +812,24 @@ class Outfall:
         self._log_writes = 0
         kcfg = config.knowledge
         self._knowledge: KnowledgeStore | None = (
-            KnowledgeStore(kcfg.dir, kcfg.top_k, kcfg.max_notes, kcfg.staleness_days) if kcfg else None
+            KnowledgeStore(kcfg.dir, kcfg.top_k, kcfg.max_notes, kcfg.staleness_days)
+            if kcfg and kcfg.enabled
+            else None
         )
+        self._knowledge_box_cache: tuple[tuple[Any, ...], KnowledgeBox] | None = None
+        self.knowledge_read_only = False
         # LRU-bounded: see ASK_CACHE_MAX / ASK_COUNTS_MAX. OrderedDict because
         # eviction is by insertion order, not by hash.
         self._ask_cache: OrderedDict[str, str] = OrderedDict()
         # How many times each task has borrowed instruction (teacher.maxAsksPerTask).
         self._ask_counts: OrderedDict[str, int] = OrderedDict()
         self._ask_stats: dict[str, int] = {"knowledgeHits": 0, "remoteAsks": 0, "cacheHits": 0, "rejected": 0}
+
+        # The last successful launch result that applied a worker plan
+        # (`nCtx`, `nGpuLayers`, `kvCacheType`, `flashAttention`, `note`,
+        # `deviceWarning`). Attachment: filled by the launch endpoint and
+        # `serve --launch`, read by `/api/status` and the runners snapshot.
+        self._last_worker_plan: dict[str, Any] | None = None
 
         # Testing seam: swap the whole worker system prompt at runtime.
         # None means "use the built-in prompt" (see `default_worker_prompt`).
@@ -744,6 +893,147 @@ class Outfall:
     def ready(self) -> bool:
         return self.local is not None or len(self.remotes.list()) > 0
 
+    def knowledge_box(self) -> KnowledgeBox | None:
+        """The configured local Knowledge Box (lazy; creates no file until used)."""
+        kcfg = self.config.knowledge
+        if not kcfg or not kcfg.enabled:
+            return None
+        key = (
+            kcfg.dir,
+            kcfg.enabled,
+            kcfg.share,
+            kcfg.max_entries,
+            kcfg.auto_promote,
+            kcfg.capture,
+            self.knowledge_read_only,
+        )
+        if self._knowledge_box_cache is not None and self._knowledge_box_cache[0] == key:
+            return self._knowledge_box_cache[1]
+        box = KnowledgeBox.from_config(
+            self.config,
+            emit=self._emit_event,
+            read_only=self.knowledge_read_only,
+        )
+        self._knowledge_box_cache = (key, box)
+        return box
+
+    def _retrieve_knowledge(
+        self,
+        query: str,
+        track: Callable[[RouterEvent], None],
+        *,
+        scope: str = "global",
+    ) -> str:
+        """One frozen, bounded Knowledge Box snapshot for this turn's local prompt.
+
+        The returned block is untrusted data and stays inside the local worker
+        prompt only — it is never placed in a DELEGATE brief, guide envelope,
+        handover or any outbound crossing payload.
+        """
+        if not query or not query.strip():
+            return ""
+        box = self.knowledge_box()
+        if box is None:
+            return ""
+        try:
+            snapshot = box.begin_turn(
+                query,
+                budget_tokens=self._worker_context_max(),
+                scope=scope,
+                emit=track,
+            )
+            return snapshot.render()
+        except Exception as err:  # noqa: BLE001 — retrieval must never break a turn
+            print(f"[outfall] knowledge retrieval failed: {err}", file=sys.stderr)
+            return ""
+
+    def _capture_knowledge(
+        self,
+        *,
+        layer: str,
+        content: str,
+        source: str,
+        task_id: str | None = None,
+        request_id: str | None = None,
+        crossing_id: str | None = None,
+        private: bool = False,
+        model: str | None = None,
+        track: Callable[[RouterEvent], None] | None = None,
+    ) -> str | None:
+        """Outcome-linked capture hook; private/local/raw-crossing never captured."""
+        if private or (model or "").strip().lower() == "local":
+            return None
+        if self.knowledge_read_only:
+            return None
+        kcfg = self.config.knowledge
+        if not kcfg or not kcfg.enabled or not kcfg.capture:
+            return None
+        box = self.knowledge_box()
+        if box is None:
+            return None
+        try:
+            result = box.capture(
+                layer=layer,
+                content=content,
+                source=source,
+                task_id=task_id,
+                request_id=request_id,
+                crossing_id=crossing_id,
+                private=private,
+                model=model,
+                scope="global",
+                emit=track if track is not None else None,
+            )
+            if result.captured and result.entry_id:
+                return result.entry_id
+        except Exception as err:  # noqa: BLE001 — capture must never break a turn
+            print(f"[outfall] knowledge capture failed: {err}", file=sys.stderr)
+        return None
+
+    def capture_correction(
+        self,
+        content: str,
+        *,
+        task_id: str | None = None,
+        request_id: str | None = None,
+        crossing_id: str | None = None,
+    ) -> str | None:
+        """Explicit-correction hook: outcome-linked fact, filtered like capture."""
+        return self._capture_knowledge(
+            layer="fact",
+            content=content,
+            source="correction",
+            task_id=task_id,
+            request_id=request_id,
+            crossing_id=crossing_id,
+        )
+
+    def _capture_turn_outcome(
+        self,
+        opts: ChatMessagesOptions,
+        result: ChatResult,
+        path: str,
+    ) -> None:
+        """Bounded, metadata-only outcome episode (never task text or payload)."""
+        if result.private or result.status is not None:
+            return
+        target_mode = (opts.target or {}).get("mode")
+        if target_mode in ("ask", "worker-only"):
+            return
+        if path in ("private", "error", "cancelled"):
+            return
+        content = (
+            f"Turn outcome: route={path}; tools={len(opts.tools or [])}; "
+            f"crossed={bool(result.crossed)}; helped={bool(result.helped)}."
+        )
+        self._capture_knowledge(
+            layer="episode",
+            content=content,
+            source="decision",
+            task_id=result.task_id or opts.task_id,
+            private=bool(result.private),
+        )
+
     def on_event(self, listener: Callable[[RouterEvent], None]) -> Callable[[], None]:
         self._global_listeners.add(listener)
         return lambda: self._global_listeners.discard(listener)
@@ -782,6 +1072,44 @@ class Outfall:
             with contextlib.suppress(RuntimeError):
                 asyncio.create_task(self.request_log.rotate())
 
+    def _note_remote_failure(
+        self,
+        provider: str,
+        model: str,
+        *,
+        tokens_in: int,
+        tokens_out: int,
+        latency_ms: int,
+        error: str,
+        cost: float = 0.0,
+    ) -> None:
+        """One `remote` row with ok=False per failed remote call attempt.
+
+        The crossing result carries the failure too, but the request log is what
+        Usage and the CLI read; without this row a failed call vanished from
+        them. Best-effort like every other log write. `cost` is the provider's
+        reported charge when it returned usage on a failed answer (a
+        reasoning-only 200 still bills its output tokens); it stays 0 when no
+        usage was reported.
+        """
+        try:
+            self._note_request(
+                RequestLogEntry(
+                    ts=_utc_now(),
+                    kind="remote",
+                    provider=provider,
+                    model=model,
+                    tokens_in=max(0, int(tokens_in)),
+                    tokens_out=max(0, int(tokens_out)),
+                    cost=max(0.0, float(cost)),
+                    latency_ms=max(0, int(latency_ms)),
+                    ok=False,
+                    error=error,
+                )
+            )
+        except Exception as err:  # noqa: BLE001 — observability must not break a turn
+            print(f"[outfall] remote failure log failed: {err}", file=sys.stderr)
+
     async def apply_config(self, patch: dict) -> None:
         self.config.update(patch)
         if "privacy" in patch:
@@ -794,8 +1122,11 @@ class Outfall:
         if "knowledge" in patch:
             kcfg = self.config.knowledge
             self._knowledge = (
-                KnowledgeStore(kcfg.dir, kcfg.top_k, kcfg.max_notes, kcfg.staleness_days) if kcfg else None
+                KnowledgeStore(kcfg.dir, kcfg.top_k, kcfg.max_notes, kcfg.staleness_days)
+                if kcfg and kcfg.enabled
+                else None
             )
+            self._knowledge_box_cache = None
             # A different corpus must not answer from the old one's hits.
             self._ask_cache.clear()
         if "requestLog" in patch:
@@ -982,9 +1313,10 @@ class Outfall:
                 text=err, events=events, cost_tracker=self.cost_tracker, task_id=task_id, private=private
             )
 
+        base_prompt = self._worker_prompt(message, private=private)
         state = WorkerState(
             messages=[
-                {"role": "system", "content": self._worker_prompt(message, private=private)},
+                {"role": "system", "content": base_prompt},
                 {"role": "user", "content": message},
             ],
             iteration=0,
@@ -994,6 +1326,12 @@ class Outfall:
         )
 
         if self.local:
+            knowledge_block = self._retrieve_knowledge(message, track, scope="global")
+            if knowledge_block:
+                state.messages[0] = {
+                    "role": "system",
+                    "content": base_prompt + "\n\n" + knowledge_block,
+                }
             result = await self._run_worker(state, track, events, opts.on_token, opts.signal)
             if result:
                 result.task_id = result.task_id or task_id
@@ -1097,6 +1435,7 @@ class Outfall:
             tokens_in=sum(c.tokens_in for c in calls),
             tokens_out=sum(c.tokens_out for c in calls),
         )
+        self._capture_turn_outcome(opts, result, path)
         return result
 
     def _note_turn(
@@ -1356,6 +1695,7 @@ class Outfall:
             task=task,
             task_id=task_id,
             private=private,
+            max_tokens=opts.max_tokens,
             worker_only=worker_only,
             top_p=opts.top_p,
             top_k=opts.top_k,
@@ -1383,7 +1723,34 @@ class Outfall:
             result.private = private
             return result
 
+        if opts.target and opts.target.get("mode") == "remote":
+            # An explicit remote model selection is a prose shortcut: the named
+            # provider answers the task directly, still through the gate,
+            # budget, prepared crossing record and vault. It never runs the
+            # local worker first and never falls back to it silently.
+            if private:
+                msg = PRIVATE_REMOTE_MESSAGE
+                track(create_event("error", {"error": msg}))
+                return ChatResult(
+                    text=msg,
+                    events=events,
+                    cost_tracker=self.cost_tracker,
+                    status=400,
+                    task_id=task_id,
+                    private=True,
+                )
+            result = await self._direct_remote(task, state, opts, track, events)
+            result.task_id = result.task_id or task_id
+            result.private = private
+            return result
+
         if self.local:
+            knowledge_block = self._retrieve_knowledge(task, track, scope="global")
+            if knowledge_block:
+                state.messages[0] = {
+                    "role": "system",
+                    "content": base_system + "\n\n" + knowledge_block,
+                }
             worker_result = await self._run_worker(state, track, events, opts.on_token, opts.signal)
             if worker_result:
                 worker_result.task_id = worker_result.task_id or task_id
@@ -1519,7 +1886,7 @@ class Outfall:
             return ChatResult(
                 text=msg, events=events, cost_tracker=self.cost_tracker, status=400
             )
-        max_tokens = min(MAX_WORKER_TOKENS, max(1, context_max - needed))
+        max_tokens = _worker_output_cap(state.max_tokens, context_max - needed)
         try:
             gen = await self.local.generate(
                 state.messages,
@@ -1538,7 +1905,22 @@ class Outfall:
             track(create_event("error", {"error": msg}))
             return ChatResult(text=msg, events=events, cost_tracker=self.cost_tracker)
 
-        response = gen.text
+        raw_response = gen.text
+        # Keep template tokens out of every decision and out of the
+        # conversation fed back to the worker. Word/line boundaries survive so
+        # `DELEGATE<|task|>brief` is still an escalation with a usable brief.
+        # Echo cleanup applies only to stray `</task>` closers in a DELEGATE
+        # line; legitimate XML/HTML tags in a normal answer are preserved in
+        # the prose path (`clean_worker_output`).
+        response = normalise_delegate_text(raw_response)
+        # A worker reply that only echoes the prompt's placeholder/example is
+        # refused by the handover guard and never becomes a request. Do not
+        # record a usage row for that echo, so a refused placeholder turn does
+        # not read as a completed model request in the request log.
+        placeholder_echo = has_delegate_signal(response) and (
+            check_handover(state.task, extract_delegate_reason(raw_response).strip()).reason
+            == "placeholder_brief"
+        )
         self.cost_tracker.record(
             CallRecord(
                 timestamp=_utc_now(),
@@ -1550,18 +1932,19 @@ class Outfall:
                 latency_ms=gen.latency_ms,
             )
         )
-        self._note_request(
-            RequestLogEntry(
-                ts=_utc_now(),
-                kind="worker",
-                model=self.local.model_id,
-                tokens_in=gen.tokens_in,
-                tokens_out=gen.tokens_out,
-                cost=0,
-                latency_ms=gen.latency_ms,
-                ok=True,
+        if not placeholder_echo:
+            self._note_request(
+                RequestLogEntry(
+                    ts=_utc_now(),
+                    kind="worker",
+                    model=self.local.model_id,
+                    tokens_in=gen.tokens_in,
+                    tokens_out=gen.tokens_out,
+                    cost=0,
+                    latency_ms=gen.latency_ms,
+                    ok=True,
+                )
             )
-        )
         track(create_event("cost_update", self.cost_tracker.summary().to_dict()))
 
         # Mode 1, unprompted: the worker hits a wall on *how* and asks a teacher
@@ -1702,15 +2085,19 @@ class Outfall:
             # repair turn on purpose: if the second turn produces nothing
             # usable, the first is still what the worker authored — and the
             # final guard in `_delegate` decides whether it may leave.
-            brief = extract_delegate_reason(response).strip()
+            # Extracted from the raw reply so template-tag boundaries still
+            # separate a repeated `DELEGATE` echo from the first brief.
+            brief = extract_delegate_reason(raw_response).strip()
             state.delegate_brief = brief
 
             # The deterministic handover guard (`core/handover.py`). Empty,
-            # whole-task and over-cap handovers are refused. The worker gets one
-            # bounded turn to write a thin one; `_delegate` is the final
-            # authority even after that turn.
+            # whole-task, placeholder and over-cap handovers are refused. The
+            # worker gets a bounded number of corrective turns (`MAX_REBRIEF_TURNS`)
+            # to write a thin one; `_delegate` is the final authority even after
+            # that budget is spent.
             verdict = check_handover(state.task, brief)
             if verdict.refused:
+                can_rewrite = state.rebrief_turns < MAX_REBRIEF_TURNS
                 track(
                     create_event(
                         "crossing_skipped",
@@ -1719,12 +2106,12 @@ class Outfall:
                             "reason": verdict.reason,
                             "detail": verdict.detail,
                             "handoverChars": verdict.chars,
-                            "action": "rewrite" if not state.rebriefed else "stayed",
+                            "action": "rewrite" if can_rewrite else "stayed",
                         },
                     )
                 )
-                if not state.rebriefed:
-                    state.rebriefed = True
+                if can_rewrite:
+                    state.rebrief_turns += 1
                     nudge = handover_nudge(verdict.reason)
                     state.messages.append({"role": "assistant", "content": response})
                     state.messages.append({"role": "user", "content": nudge})
@@ -1736,6 +2123,7 @@ class Outfall:
                         return retry
                     # It delegated again; `_delegate` judges the new handover.
                     return None
+                state.handover_stayed_reason = verdict.reason
                 return None
 
             # …and the payload has to be usable when it gets there. A brief that
@@ -1745,20 +2133,24 @@ class Outfall:
             # available outcomes. `core/brief.py` decides this deterministically.
             # `_delegate` attaches a bounded thin slice when it can, and refuses
             # when it cannot; only the case with nothing to attach is the
-            # worker's to fix, and it gets one turn.
+            # worker's to fix, sharing the same bounded rebrief budget.
             check = inspect_brief(brief, state.messages, state.injected)
-            if not check.travels and not state.rebriefed:
+            if not check.travels:
                 budget = attachment_budget(_private_context(state), brief) if check.attachable else 0
                 if check.rewritable or budget == 0:
-                    state.rebriefed = True
-                    track(create_event("brief_incomplete", {**check.to_event(), "action": "rewrite"}))
-                    nudge = brief_nudge(check.phrase or "")
-                    state.messages.append({"role": "assistant", "content": response})
-                    state.messages.append({"role": "user", "content": nudge})
-                    state.injected.append(nudge)
-                    retry = await self._run_worker(state, track, events, on_token, signal)
-                    if retry is not None:
-                        return retry
+                    can_rewrite = state.rebrief_turns < MAX_REBRIEF_TURNS
+                    action = "rewrite" if can_rewrite else "stayed"
+                    track(create_event("brief_incomplete", {**check.to_event(), "action": action}))
+                    if can_rewrite:
+                        state.rebrief_turns += 1
+                        nudge = brief_nudge(check.phrase or "")
+                        state.messages.append({"role": "assistant", "content": response})
+                        state.messages.append({"role": "user", "content": nudge})
+                        state.injected.append(nudge)
+                        retry = await self._run_worker(state, track, events, on_token, signal)
+                        if retry is not None:
+                            return retry
+                        return None
                     return None
 
             # Nothing is emitted as "sent" here: `_delegate` emits that only
@@ -1767,24 +2159,30 @@ class Outfall:
             # a send in the event log.
             return None
 
-        clean = strip_control_tokens(response)
+        # Prose display drops leading tags and stops at the first remaining
+        # template token (a runaway template echo is not part of the answer).
+        clean = strip_control_tokens(clean_worker_output(raw_response))
         if not clean:
             return None
 
-        # One bounded nudge to delegate: a refusal, or a build task answered in
-        # a few lines. The nudge only asks; a remote call still needs the
-        # worker's own DELEGATE line, so authorship and the budget stay intact.
+        # One bounded nudge to delegate: a refusal or uncertainty, or a hard
+        # task (build, architecture, debug, research, long-form, reasoning)
+        # answered in a few lines. The nudge only asks; a remote call still
+        # needs the worker's own DELEGATE line, so authorship and the budget
+        # stay intact.
+        refusal = is_refusal_or_instruction(clean)
         if (
             self.remotes.list()
             and not state.private
+            and not state.worker_only
             and not state.delegation_nudged
             and (
-                is_refusal_or_instruction(clean)
-                or (looks_complex(state.task) and len(clean) < 800)
+                refusal
+                or (classify_task(state.task).complex and len(clean) < 800)
             )
         ):
             state.delegation_nudged = True
-            nudge = REFUSAL_NUDGE if is_refusal_or_instruction(clean) else BUILD_NUDGE
+            nudge = REFUSAL_NUDGE if refusal else ESCALATION_NUDGE
             state.messages.append({"role": "assistant", "content": response})
             state.messages.append({"role": "user", "content": nudge})
             state.injected.append(nudge)
@@ -1975,8 +2373,26 @@ class Outfall:
             track,
             attempt=used + 1,
             error_class=self._tool_error_class(messages),
+            max_tokens=opts.max_tokens,
         )
         if out is None:
+            return None, None
+        if out.get("refused"):
+            # A refusal (e.g. unwritable privacy audit) is not silence: say so
+            # in the event stream in the same vocabulary as the delegation gate.
+            refused = str(out.get("refused") or AUDIT_UNRECORDED)
+            track(
+                create_event(
+                    "crossing_skipped",
+                    {
+                        "taskId": opts.task_id or "turn",
+                        "reason": str(out.get("reason") or "audit_unwritable"),
+                        "detail": refused,
+                        "text": refused,
+                        "phase": "guide",
+                    },
+                )
+            )
             return None, None
         instruction = str(out.get("instruction") or "").strip()
         if not instruction:
@@ -2055,7 +2471,7 @@ class Outfall:
             target_hint=None,
             on_token=None,
             temperature=opts.temperature,
-            max_tokens=min(2048, max(512, self._worker_context_max() // 4)),
+            max_tokens=opts.max_tokens,
             plan_only=True,
         )
         if result.crossed and result.text.strip() and not result.status:
@@ -2119,7 +2535,13 @@ class Outfall:
         # harness's surface is first and unchanged. Private mode, `model:
         # local`, a prose turn and a missing teacher all suppress it.
         teacher_ready = bool(self._build_teacher_chain(self._relay_goal(messages)))
-        offer_consult = should_offer(
+        forced_tool = forced_tool_name(opts.tool_choice)
+        # Respect the caller's policy: `none` forbids every call and a forced
+        # tool leaves no room for the router's own consult affordance.
+        consult_allowed = opts.tool_choice != "none" and (
+            forced_tool is None or forced_tool == CONSULT_TOOL_NAME
+        )
+        offer_consult = consult_allowed and should_offer(
             relay=True,
             tools_offered=bool(opts.tools),
             can_delegate=can_delegate,
@@ -2138,6 +2560,11 @@ class Outfall:
         plan_note: str | None = None
         plan_used = False
         plan_result: ChatResult | None = None
+        # One frozen Knowledge Box snapshot for the whole relay turn; local
+        # worker prompt only, never a brief/plan/handover payload.
+        knowledge_block = self._retrieve_knowledge(
+            self._relay_goal(messages), track, scope="global"
+        )
 
         for _attempt in range(2):
             failure_nudge = (
@@ -2146,7 +2573,9 @@ class Outfall:
                 else None
             )
             extra_system = "\n\n".join(
-                part for part in (guide, failure_nudge, plan_note) if part and part.strip()
+                part
+                for part in (knowledge_block, guide, failure_nudge, plan_note)
+                if part and part.strip()
             )
             plan = build_worker_context(
                 messages,
@@ -2198,9 +2627,8 @@ class Outfall:
             # passed on: a runtime asked for more output than its window holds
             # degrades in ways the caller cannot see. The cap is reported back
             # through `finish_reason: length` when it is actually reached.
-            max_tokens = min(
-                opts.max_tokens or MAX_WORKER_TOKENS,
-                max(1, context_max - plan.estimated_tokens),
+            max_tokens = _worker_output_cap(
+                opts.max_tokens, context_max - plan.estimated_tokens
             )
             try:
                 gen = await self.local.generate(
@@ -2316,20 +2744,25 @@ class Outfall:
                             track,
                             attempt=used + 1,
                             error_class=self._tool_error_class(messages),
+                            max_tokens=opts.max_tokens,
                         )
                         procedure = (
                             str(out.get("instruction") or "").strip() if out else ""
                         )
-                        # A knowledge-cache hit answers locally: no provider
-                        # call, no new ledger row, so it is not a crossing.
-                        if procedure and not (out or {}).get("from_knowledge"):
-                            consult_crossed = True
-                            consult_crossing = (out or {}).get("crossing")
-                        reply = (
-                            procedure
-                            or "The frontier returned no procedure; act on what you already know."
-                        )
-                        helped = helped or bool(procedure)
+                        if out and out.get("refused"):
+                            procedure = ""
+                            reply = str(out["refused"])
+                        else:
+                            # A knowledge-cache hit answers locally: no provider
+                            # call, no new ledger row, so it is not a crossing.
+                            if procedure and not (out or {}).get("from_knowledge"):
+                                consult_crossed = True
+                                consult_crossing = (out or {}).get("crossing")
+                            reply = (
+                                procedure
+                                or "The frontier returned no procedure; act on what you already know."
+                            )
+                            helped = helped or bool(procedure)
                     messages.append(
                         {"role": "assistant", "content": "", "tool_calls": [consult_call]}
                     )
@@ -2347,10 +2780,31 @@ class Outfall:
                         )
                     else:
                         continue
+            raw_relay_count = len(relay_calls)
+            relay_calls = _enforce_tool_choice(
+                relay_calls, opts.tool_choice, opts.parallel_tool_calls
+            )
+            dropped_by_policy = len(relay_calls) < raw_relay_count
+            suppressed_note: str | None = None
+            if dropped_by_policy and not relay_calls and not text.strip():
+                if opts.tool_choice == "none":
+                    suppressed_note = (
+                        'No tool was run: tool_choice is "none", and the worker returned '
+                        "no prose answer."
+                    )
+                elif forced_tool:
+                    suppressed_note = (
+                        f'No tool was run: tool_choice requires "{forced_tool}", and the '
+                        "worker returned no matching call."
+                    )
+                else:
+                    suppressed_note = "No tool was run: the worker's calls were discarded."
             if text:
-                # Never surface control syntax as worker prose. The DELEGATE
-                # line is a private request for a plan, not an answer.
-                shown = strip_control_tokens(text) if has_delegate_signal(text) else text
+                # Never surface control syntax or template tokens as worker
+                # prose. The DELEGATE line is a private request for a plan, not
+                # an answer.
+                visible = clean_worker_output(text)
+                shown = strip_control_tokens(visible) if has_delegate_signal(text) else visible
                 if shown:
                     track(create_event("text", {"text": f"Worker: {shown}"}))
             decision = decide_tool_turn(
@@ -2395,9 +2849,19 @@ class Outfall:
                 )
                 plan_used = True
                 continue
-            text = decision.text
+            # Template debris never reaches the harness as prose or history: a
+            # bare `<|deploy|>` becomes empty (and falls to the note below), a
+            # runaway `</task>` echo ends the reply, and reasoning tags are
+            # removed in place.
+            text = clean_worker_output(decision.text)
             if not text.strip() and not relay_calls:
-                text = "The worker could not make a tool call for this step."
+                text = suppressed_note or "The worker could not make a tool call for this step."
+            out_finish = gen.finish_reason
+            if dropped_by_policy and not relay_calls and out_finish == "tool_calls":
+                # The harness reads `tool_calls` as the reason to act; reporting
+                # it after dropping every call would promise a call that is not
+                # there.
+                out_finish = "stop"
             if can_delegate and opts.on_token and text:
                 # The provider was asked not to stream because the first
                 # non-space token might have opened a hidden DELEGATE line.
@@ -2409,7 +2873,7 @@ class Outfall:
                 tool_calls=relay_calls or None,
                 events=events,
                 cost_tracker=self.cost_tracker,
-                finish_reason=gen.finish_reason,
+                finish_reason=out_finish,
                 private=self._private_default(opts.private),
                 helped=helped,
                 crossed=bool(plan_result and plan_result.crossed)
@@ -2459,9 +2923,12 @@ class Outfall:
         if verdict.refused:
             text = {
                 "empty_brief": NO_HANDOVER,
+                "placeholder_brief": PLACEHOLDER_REFUSED,
                 "whole_task": WHOLE_TASK_REFUSED,
                 "handover_too_large": HANDOVER_TOO_LARGE,
             }.get(verdict.reason, NO_HANDOVER)
+            already_logged = state.handover_stayed_reason == verdict.reason
+            state.handover_stayed_reason = None
             return None, self._stay(
                 task_id=task_id,
                 text=text,
@@ -2470,6 +2937,7 @@ class Outfall:
                 track=track,
                 events=events,
                 private=private,
+                emit_crossing_skipped=not already_logged,
             )
 
         # The brief stays first and stays the request. Referenced material may
@@ -2603,6 +3071,19 @@ class Outfall:
         cache[target.provider] = payload
         return payload, None
 
+    def _provider_limits(self, provider_name: str, model: str) -> tuple[str | None, int]:
+        """(provider type, provider/model maximum output tokens) for clamping."""
+        remote = self.remotes.get(provider_name)
+        ptype = provider_type_for(
+            self.config,
+            provider_name,
+            fallback=getattr(remote, "type", None) if remote is not None else None,
+        )
+        model_max = provider_model_max_output_tokens(
+            self.config, provider_name, model, provider_type=ptype
+        )
+        return ptype, model_max
+
     async def _attempt_chain(
         self,
         run: DelegationRun,
@@ -2618,8 +3099,14 @@ class Outfall:
         Each target is gated, budgeted, recorded and called in that order. A
         refusal (unwritable ledger, blocked payload, failed mid-stream) returns
         a terminal result; `None` means the walk finished — either a winner is
-        in `run`, or every target was skipped/failed — and `_delegate` decides
-        what the caller sees.
+        in `run`, or every target was skipped/failed — and `_finish_delegation`
+        decides what the caller sees.
+
+        A reasoning model that spends the whole output budget mid-thought
+        returns 200 with empty content. That attempt is recorded as a failed
+        `reasoning_only` result (and a failed remote request-log row), then —
+        only when the caller did not set `max_tokens` and the budget allows —
+        the same target gets one bounded retry at a larger cap.
         """
         for target in chain:
             quota = self.quota.state(target.provider)
@@ -2653,15 +3140,18 @@ class Outfall:
                 return refusal
             assert payload is not None
 
-            # Budget. `maxCost` is an enforced bound (core/policy.py): with
-            # pricing configured it becomes a hard output-token cap, and a
-            # target whose input alone already spends the budget is skipped
-            # before anything leaves. Failures accumulate too, so a fallback
-            # chain cannot burn ten budgets by failing ten times.
+            # Budget. `maxCost` is an opt-in dollar bound (core/policy.py):
+            # with pricing configured it becomes a hard output-token cap, and
+            # a target whose input alone already spends the budget is skipped
+            # before anything leaves. Without `maxCost` (the default) the
+            # budget is uncapped and `cap` stays None. Failures accumulate
+            # too, so a fallback chain cannot burn ten budgets by failing ten
+            # times.
             target_max_cost = (
                 target.max_cost if target.max_cost is not None else self.config.delegation.defaults.max_cost
             )
             pricing = pricing_for(self.config, target.provider)
+            provider_type, model_max = self._provider_limits(target.provider, target.model)
             est_input = _estimate_prompt_tokens(payload, None)
             budget = budget_for(
                 max_cost=target_max_cost,
@@ -2683,6 +3173,7 @@ class Outfall:
                 )
                 continue
 
+            fallback_from = f"{run.prev.provider}/{run.prev.model}" if run.prev else None
             if run.prev:
                 track(
                     create_event(
@@ -2699,191 +3190,302 @@ class Outfall:
                 )
             run.attempted.append(target_key)
 
-            cap = budget.cap_with(max_tokens)
-            estimate = est_input + min(cap, QUOTA_OUTPUT_RESERVE)
-            reservation = self.quota.reserve(target.provider, estimate)
-            if reservation is None:
-                qstate = self.quota.state(target.provider)
-                run.skipped_quotas.append(f"{target_key} (reservation)")
-                track(
-                    create_event(
-                        "quota_skip",
-                        {
-                            **(qstate.to_dict() if qstate else {}),
-                            "provider": target.provider,
-                            "model": target.model,
-                            "estimated": estimate,
-                            "reason": "reservation",
-                        },
+            explicit_cap = max_tokens
+            # Clamp to the provider/model maximum so a configured budget cap
+            # cannot exceed what the model accepts (provider 400); Anthropic's
+            # required uncapped default is the model max and is recorded as sent.
+            cap = effective_output_cap(
+                budget.cap_with(max_tokens), provider_type=provider_type, model_max=model_max
+            )
+            retried_reasoning = False
+            retry_from_cap: int | None = None
+            won_target = False
+
+            while True:
+                reserve_tokens = QUOTA_OUTPUT_RESERVE if cap is None else min(cap, QUOTA_OUTPUT_RESERVE)
+                estimate = est_input + reserve_tokens
+                reservation = self.quota.reserve(target.provider, estimate)
+                if reservation is None:
+                    qstate = self.quota.state(target.provider)
+                    run.skipped_quotas.append(f"{target_key} (reservation)")
+                    track(
+                        create_event(
+                            "quota_skip",
+                            {
+                                **(qstate.to_dict() if qstate else {}),
+                                "provider": target.provider,
+                                "model": target.model,
+                                "estimated": estimate,
+                                "reason": "reservation",
+                            },
+                        )
                     )
-                )
-                continue
+                    break
 
-            # ---- the crossing record, before the crossing -----------------
-            #
-            # This write is the permission decision. If it fails, the provider
-            # is never called: an unrecorded crossing is the one failure this
-            # product cannot have. `record` is the exact payload, not a summary
-            # of it, because "exactly what left?" is the question the ledger
-            # exists to answer.
-            run.attempts += 1
-            record = CrossingRecord.prepared(
-                task_id=run.task_id,
-                kind="delegation",
-                attempt=run.attempts,
-                provider=target.provider,
-                model=target.model,
-                reason=run.brief,
-                task_chars=len(run.private_context),
-                crossed_chars=len(run.request_text),
-                payload=payload,
-                max_output_tokens=cap,
-                pricing=pricing,
-                private=run.private,
-                fallback_from=f"{run.prev.provider}/{run.prev.model}" if run.prev else None,
-            )
-            try:
-                await self.crossings.write(record)
-            except CrossingLogError as err:
-                self.quota.release(reservation)
-                return self._stay(
+                # ---- the crossing record, before the crossing ---------------
+                #
+                # This write is the permission decision. If it fails, the
+                # provider is never called: an unrecorded crossing is the one
+                # failure this product cannot have. `record` is the exact
+                # payload, not a summary of it, because "exactly what left?" is
+                # the question the ledger exists to answer. A reasoning retry is
+                # a second real call, so it gets its own prepared record with
+                # the larger cap it actually requested.
+                run.attempts += 1
+                record = CrossingRecord.prepared(
                     task_id=run.task_id,
-                    text=CROSSING_UNRECORDED,
-                    reason="ledger_unwritable",
-                    detail=str(err),
-                    track=track,
-                    events=events,
+                    kind="delegation",
+                    attempt=run.attempts,
+                    provider=target.provider,
+                    model=target.model,
+                    reason=run.brief,
+                    task_chars=len(run.private_context),
+                    crossed_chars=len(run.request_text),
+                    payload=payload,
+                    max_output_tokens=cap,
+                    pricing=pricing,
                     private=run.private,
+                    fallback_from=fallback_from if not retried_reasoning else None,
                 )
+                try:
+                    await self.crossings.write(record)
+                except CrossingLogError as err:
+                    self.quota.release(reservation)
+                    text = (
+                        CROSSING_UNRECORDED
+                        if run.attempts <= 1
+                        else CROSSING_UNRECORDED_AFTER_CROSSING
+                    )
+                    return self._stay(
+                        task_id=run.task_id,
+                        text=text,
+                        reason="ledger_unwritable",
+                        detail=str(err),
+                        track=track,
+                        events=events,
+                        private=run.private,
+                    )
 
-            crossing_view = record.to_dict(include_payload=False)
-            track(create_event("crossing_recorded", {**crossing_view, "taskId": run.task_id}))
-            track(
-                create_event(
-                    "delegation_sent",
-                    {
-                        "provider": target.provider,
-                        "model": target.model,
-                        "contextSize": len(payload),
-                        "attempted": list(run.attempted),
-                        "taskId": run.task_id,
-                        "reason": run.brief,
-                        "crossedChars": record.crossed_chars,
-                        "keptFraction": round(record.kept, 6),
-                    },
-                )
-            )
-
-            # Stream through the vault so a placeholder split across chunks is
-            # never emitted raw and never shown as `[email]` to the client
-            # either — the tap rehydrates before the sink sees it.
-            tap = RehydratingTap(run.vault, on_token) if on_token is not None else None
-            started = time.monotonic()
-            res = await self._call_remote(
-                target.provider,
-                target.model,
-                payload,
-                task_id=run.task_id,
-                timeout_sec=self.config.delegation.defaults.timeout_sec,
-                max_tokens=cap,
-                temperature=temperature,
-                top_p=run.top_p,
-                top_k=run.top_k,
-                seed=run.seed,
-                on_token=tap.push if tap is not None else None,
-            )
-            elapsed_ms = int((time.monotonic() - started) * 1000)
-            if tap is not None:
-                tap.flush()
-
-            # A reasoning model can spend the entire output budget on reasoning
-            # and return no content at all. `success` here only means the HTTP
-            # call worked, so an empty answer would otherwise be recorded as a
-            # win and handed to the client as an empty turn. It is a failed
-            # attempt: the chain moves on, and the crossing record says why.
-            if res.success and not _answer_text(res).strip():
-                res = res.model_copy(
-                    update={
-                        "success": False,
-                        "error": "empty answer: the remote returned no content",
-                    }
-                )
-
-            result_record = await self._record_result(
-                record,
-                track,
-                ok=res.success,
-                latency_ms=res.latency_ms,
-                elapsed_ms=elapsed_ms,
-                tokens_in=res.tokens_in,
-                tokens_out=res.tokens_out,
-                cost=res.cost if res.success else 0.0,
-                error=res.error,
-            )
-
-            if res.success:
-                run.result = res
-                run.won = target
-                run.won_record = result_record
-                self.quota.settle(reservation, res.tokens_in + res.tokens_out)
-                break
-
-            detail = res.error or "Delegation failed without a reason."
-            self.quota.release(reservation)
-            partial_out = estimate_tokens(tap.emitted) if tap is not None and tap.emitted else 0
-            if tap is not None and tap.emitted > 0:
-                # SSE cannot take back bytes the client already received. The
-                # crossing record still shows what left; the response is a
-                # truncation, not a completed answer.
-                msg = (
-                    f"Remote {target.provider}/{target.model} failed mid-stream "
-                    f"after {tap.emitted} characters: {detail}"
-                )
+                crossing_view = record.to_dict(include_payload=False)
+                track(create_event("crossing_recorded", {**crossing_view, "taskId": run.task_id}))
                 track(
                     create_event(
-                        "error",
+                        "delegation_sent",
                         {
-                            "error": msg,
                             "provider": target.provider,
                             "model": target.model,
-                            "errorClass": detail.split(":", 1)[0],
-                            "detail": detail,
-                            "midStream": True,
-                            "tokensOut": partial_out,
+                            "contextSize": len(payload),
+                            "attempted": list(run.attempted),
                             "taskId": run.task_id,
+                            "reason": run.brief,
+                            "crossedChars": record.crossed_chars,
+                            "keptFraction": round(record.kept, 6),
                         },
                     )
                 )
-                self.quota.record(
-                    target.provider,
-                    _estimate_prompt_tokens(payload, None) + partial_out,
-                )
-                self._note_request(
-                    RequestLogEntry(
-                        ts=_utc_now(),
-                        kind="remote",
-                        provider=target.provider,
-                        model=target.model,
-                        tokens_in=_estimate_prompt_tokens(payload, None),
-                        tokens_out=partial_out,
-                        cost=0,
-                        latency_ms=0,
-                        ok=False,
-                        error=detail,
+
+                # Stream through the vault so a placeholder split across chunks
+                # is never emitted raw and never shown as `[email]` to the client
+                # either — the tap rehydrates before the sink sees it.
+                tap = RehydratingTap(run.vault, on_token) if on_token is not None else None
+                started = time.monotonic()
+                try:
+                    res = await self._call_remote(
+                        target.provider,
+                        target.model,
+                        payload,
+                        task_id=run.task_id,
+                        timeout_sec=self.config.delegation.defaults.timeout_sec,
+                        max_tokens=cap,
+                        temperature=temperature,
+                        top_p=run.top_p,
+                        top_k=run.top_k,
+                        seed=run.seed,
+                        on_token=tap.push if tap is not None else None,
                     )
+                except asyncio.CancelledError:
+                    # The caller went away mid-call. The reservation is a hold,
+                    # not usage we can prove, so it is released; the prepared
+                    # record is closed as a cancelled result and one failed
+                    # remote row is written, then cancellation propagates so the
+                    # gateway still reports the turn as cancelled.
+                    elapsed_ms = int((time.monotonic() - started) * 1000)
+                    self.quota.release(reservation)
+                    await self._record_result(
+                        record,
+                        track,
+                        ok=False,
+                        latency_ms=elapsed_ms,
+                        elapsed_ms=elapsed_ms,
+                        error="cancelled",
+                    )
+                    self._note_remote_failure(
+                        target.provider,
+                        target.model,
+                        tokens_in=est_input,
+                        tokens_out=0,
+                        latency_ms=elapsed_ms,
+                        error="cancelled",
+                    )
+                    raise
+                elapsed_ms = int((time.monotonic() - started) * 1000)
+                if tap is not None:
+                    tap.flush()
+
+                # A reasoning model can spend the entire output budget on
+                # reasoning and return no content at all. `success` here only
+                # means the HTTP call worked, so an empty answer would otherwise
+                # be recorded as a win and handed to the client as an empty
+                # turn. It is a failed `reasoning_only` attempt: the crossing
+                # record and request-log row say why, and the chain (or one
+                # bounded retry on this target) moves on.
+                empty_answer = res.success and not _answer_text(res).strip()
+                if empty_answer:
+                    res = res.model_copy(
+                        update={
+                            "success": False,
+                            "error": _empty_answer_error(
+                                "remote",
+                                cap,
+                                explicit=explicit_cap is not None,
+                                prior_cap=retry_from_cap,
+                                retried=retried_reasoning,
+                            ),
+                        }
+                    )
+
+                result_record = await self._record_result(
+                    record,
+                    track,
+                    ok=res.success,
+                    latency_ms=res.latency_ms,
+                    elapsed_ms=elapsed_ms,
+                    tokens_in=res.tokens_in,
+                    tokens_out=res.tokens_out,
+                    cost=res.cost,
+                    error=res.error,
                 )
-                return ChatResult(
-                    text="",
-                    events=events,
-                    cost_tracker=self.cost_tracker,
-                    status=502,
-                    task_id=run.task_id,
-                    private=run.private,
+
+                if res.success:
+                    run.result = res
+                    run.won = target
+                    run.won_record = result_record
+                    self.quota.settle(reservation, res.tokens_in + res.tokens_out)
+                    won_target = True
+                    break
+
+                detail = res.error or "Delegation failed without a reason."
+                usage_known = res.tokens_in > 0 or res.tokens_out > 0 or res.cost > 0
+                partial_out = estimate_tokens(tap.emitted) if tap is not None and tap.emitted else 0
+                if tap is not None and tap.emitted > 0:
+                    # SSE cannot take back bytes the client already received. The
+                    # crossing record still shows what left; the response is a
+                    # truncation, not a completed answer. This path writes the
+                    # failed remote row below, so it is not duplicated here.
+                    msg = (
+                        f"Remote {target.provider}/{target.model} failed mid-stream "
+                        f"after {tap.emitted} characters: {detail}"
+                    )
+                    track(
+                        create_event(
+                            "error",
+                            {
+                                "error": msg,
+                                "provider": target.provider,
+                                "model": target.model,
+                                "errorClass": detail.split(":", 1)[0],
+                                "detail": detail,
+                                "midStream": True,
+                                "tokensOut": partial_out,
+                                "taskId": run.task_id,
+                            },
+                        )
+                    )
+                    if usage_known:
+                        self.quota.settle(reservation, res.tokens_in + res.tokens_out)
+                    else:
+                        self.quota.release(reservation)
+                        self.quota.record(
+                            target.provider,
+                            _estimate_prompt_tokens(payload, None) + partial_out,
+                        )
+                    self._note_request(
+                        RequestLogEntry(
+                            ts=_utc_now(),
+                            kind="remote",
+                            provider=target.provider,
+                            model=target.model,
+                            tokens_in=_estimate_prompt_tokens(payload, None),
+                            tokens_out=partial_out,
+                            cost=res.cost if usage_known else 0,
+                            latency_ms=0,
+                            ok=False,
+                            error=detail,
+                        )
+                    )
+                    return ChatResult(
+                        text="",
+                        events=events,
+                        cost_tracker=self.cost_tracker,
+                        status=502,
+                        task_id=run.task_id,
+                        private=run.private,
+                    )
+
+                if usage_known:
+                    # A failed answer can still be billed (a reasoning-only 200
+                    # spends its output budget). Settle what the provider
+                    # reported instead of pretending the call was free.
+                    self.quota.settle(reservation, res.tokens_in + res.tokens_out)
+                else:
+                    self.quota.release(reservation)
+
+                # One failed remote row per non-stream failed attempt, readable
+                # beside the crossing result instead of only in the ledger.
+                self._note_remote_failure(
+                    target.provider,
+                    target.model,
+                    tokens_in=res.tokens_in if res.tokens_in > 0 else est_input,
+                    tokens_out=res.tokens_out,
+                    latency_ms=res.latency_ms if res.latency_ms else elapsed_ms,
+                    error=detail,
+                    cost=res.cost if usage_known else 0.0,
                 )
-            run.last_error = detail
-            run.last_error_class = detail.split(":", 1)[0] if ":" in detail else "Error"
-            run.spent_dollars += res.cost
-            run.prev = target
+                run.last_error = detail
+                run.last_error_class = detail.split(":", 1)[0] if ":" in detail else "Error"
+                run.spent_dollars += res.cost
+                run.prev = target
+
+                # Bounded single retry on the SAME target for a reasoning-only
+                # empty answer. An explicit caller max_tokens is honoured (never
+                # silently exceeded); a budget-limited or priced cap is not
+                # stretched past what the budget allows.
+                retry_cap = None
+                if empty_answer and not retried_reasoning:
+                    retry_budget: Budget | None = budget
+                    if pricing is not None and budget.dollars is not None:
+                        retry_budget = budget_for(
+                            max_cost=max(0.0, budget.dollars - run.spent_dollars),
+                            pricing=pricing,
+                            est_input_tokens=est_input,
+                        )
+                    exhausted = budget.dollars is not None and run.spent_dollars >= budget.dollars
+                    if retry_budget is not None and not exhausted:
+                        retry_cap = retry_budget.retry_cap(explicit_cap, cap)
+                    if retry_cap is not None:
+                        retry_cap = effective_output_cap(
+                            retry_cap, provider_type=provider_type, model_max=model_max
+                        )
+                        if cap is not None and (retry_cap is None or retry_cap <= cap):
+                            retry_cap = None
+                if retry_cap is None:
+                    break
+                retried_reasoning = True
+                retry_from_cap = cap
+                cap = retry_cap
+
+            if won_target:
+                break
 
         return None
 
@@ -2994,7 +3596,96 @@ class Outfall:
         )
         if terminal is not None:
             return terminal
+        return await self._finish_delegation(
+            run, task, track, events, on_token, plan_only=plan_only
+        )
 
+    async def _direct_remote(
+        self,
+        task: str,
+        state: WorkerState,
+        opts: ChatMessagesOptions,
+        track: Callable[[RouterEvent], None],
+        events: list[RouterEvent],
+    ) -> ChatResult:
+        """An explicit remote model selection for a prose turn.
+
+        The caller named a provider/model that resolves to a configured remote
+        (gateway/resolve.py), so that remote answers the task directly. It still
+        goes through the same privacy gate, budget arithmetic, prepared crossing
+        record, vault rehydration, cost/request logging and chain walk as a
+        worker-authored delegation; the difference is only that the task text is
+        the request and the local worker never runs first. There is no silent
+        local fallback: an unavailable or failed target stays on the machine and
+        says so.
+        """
+        task_id = state.task_id
+        if state.private:
+            msg = PRIVATE_REMOTE_MESSAGE
+            track(create_event("error", {"error": msg}))
+            return ChatResult(
+                text=msg,
+                events=events,
+                cost_tracker=self.cost_tracker,
+                status=400,
+                task_id=task_id,
+                private=True,
+            )
+
+        target = opts.target or {}
+        provider = str(target.get("provider") or "")
+        model = str(target.get("model") or "")
+        chain = self._build_chain(task, target)
+        if not chain:
+            selected = f"{provider}/{model}" if provider else model
+            return self._stay(
+                task_id=task_id,
+                text=DIRECT_REMOTE_UNAVAILABLE.format(target=selected or "unknown"),
+                reason="remote_unavailable",
+                detail=f"no registered adapter for {selected or 'remote target'}",
+                track=track,
+                events=events,
+                private=state.private,
+            )
+
+        private_context = _private_context(state) or task
+        chosen = chain[0]
+        run = DelegationRun(
+            base_messages=self._remote_messages(task),
+            request_text=task,
+            brief=f"direct remote selection: {chosen.provider}/{chosen.model}",
+            private_context=private_context,
+            task_id=task_id,
+            private=state.private,
+            vault=PlaceholderVault(),
+            top_p=state.top_p,
+            top_k=state.top_k,
+            seed=state.seed,
+        )
+        terminal = await self._attempt_chain(
+            run, chain, track, events, opts.on_token, opts.temperature, opts.max_tokens
+        )
+        if terminal is not None:
+            return terminal
+        return await self._finish_delegation(run, task, track, events, opts.on_token)
+
+    async def _finish_delegation(
+        self,
+        run: DelegationRun,
+        task: str,
+        track: Callable[[RouterEvent], None],
+        events: list[RouterEvent],
+        on_token: Callable[[str], None] | None,
+        *,
+        plan_only: bool = False,
+    ) -> ChatResult:
+        """Turn a completed (or exhausted) chain walk into the caller's result.
+
+        Shared by `_delegate` (worker-authored handover) and `_direct_remote`
+        (explicit remote selection) so the failure message, cost/request-log row,
+        vault rehydration, optional handback and crossing summary cannot drift
+        between the two routes.
+        """
         if not run.result or run.won is None:
             notes = ""
             if run.skipped_quotas:
@@ -3066,7 +3757,14 @@ class Outfall:
         # never altered — the worker only reads it back, so the chat keeps one
         # voice without the specialist's text being rewritten.
         if self.config.delegation.handback and not plan_only:
-            readback = await self._worker_handback(task, text, on_token, track)
+            readback = await self._worker_handback(
+                task,
+                text,
+                on_token,
+                track,
+                task_id=run.task_id,
+                private=run.private,
+            )
             if readback:
                 text += readback
         display = text[:300] + "..." if len(text) > 300 else text
@@ -3088,6 +3786,9 @@ class Outfall:
         answer: str,
         on_token: Callable[[str], None] | None,
         track: Callable[[RouterEvent], None],
+        *,
+        task_id: str | None = None,
+        private: bool = False,
     ) -> str:
         """One short worker turn over the specialist's answer.
 
@@ -3116,13 +3817,21 @@ class Outfall:
         except Exception as err:  # noqa: BLE001 — the remote answer already landed
             print(f"[outfall] worker handback failed: {err}", file=sys.stderr)
             return ""
-        read = (gen.text or "").strip()
+        read = clean_worker_output(gen.text or "").strip()
         if not read:
             return ""
         block = f"{HANDBACK_HEADING}\n\n{read}"
         if on_token:
             await _run_token_cb(on_token, block)
         track(create_event("text", {"text": f"Worker read: {read[:200]}"}))
+        self._capture_knowledge(
+            layer="fact",
+            content=read,
+            source="handback",
+            task_id=task_id,
+            private=private,
+            track=track,
+        )
         return block
 
     async def _call_remote(
@@ -3133,7 +3842,7 @@ class Outfall:
         *,
         task_id: str,
         timeout_sec: int,
-        max_tokens: int,
+        max_tokens: int | None,
         temperature: float | None = None,
         top_p: float | None = None,
         top_k: int | None = None,
@@ -3211,11 +3920,18 @@ class Outfall:
         *,
         tokens_in: int | None = None,
         tokens_out: int | None = None,
+        cost: float | None = None,
     ) -> None:
         """Close out a prepared ask that produced no usable instruction."""
         try:
             await self._record_result(
-                record, track, ok=False, error=error, tokens_in=tokens_in, tokens_out=tokens_out
+                record,
+                track,
+                ok=False,
+                error=error,
+                tokens_in=tokens_in,
+                tokens_out=tokens_out,
+                cost=cost,
             )
         except Exception as err:  # noqa: BLE001 — a failed result write must not mask the ask failure
             print(f"[outfall] ask result record failed: {err}", file=sys.stderr)
@@ -3274,6 +3990,7 @@ class Outfall:
         events: list[RouterEvent],
         private: bool = False,
         detail: str | None = None,
+        emit_crossing_skipped: bool = True,
     ) -> ChatResult:
         """A turn that stayed here, returned as a normal completion.
 
@@ -3281,18 +3998,22 @@ class Outfall:
         specialist is a product outcome, not a server failure, and
         `result_error` would turn it into a 500 for the harness. The text says
         what happened and the ledger says what left — which is usually nothing.
+        `emit_crossing_skipped` is False only when `_run_worker` already logged
+        the identical refusal as its final `stayed` event, so one refusal is
+        not recorded twice.
         """
-        track(
-            create_event(
-                "crossing_skipped",
-                {
-                    "taskId": task_id,
-                    "reason": reason,
-                    "detail": detail or "",
-                    "private": private,
-                },
+        if emit_crossing_skipped:
+            track(
+                create_event(
+                    "crossing_skipped",
+                    {
+                        "taskId": task_id,
+                        "reason": reason,
+                        "detail": detail or "",
+                        "private": private,
+                    },
+                )
             )
-        )
         track(
             create_event(
                 "fallback",
@@ -3337,14 +4058,27 @@ class Outfall:
         chain: list[ChainEntry] = []
         seen: set[str] = set()
 
-        def push(provider: str, model: str) -> None:
+        def push(
+            provider: str,
+            model: str,
+            *,
+            max_cost: float | None = None,
+            max_iterations: int | None = None,
+        ) -> None:
             if not provider or not self.remotes.get(provider):
                 return
             key = f"{provider}/{model}"
             if key in seen:
                 return
             seen.add(key)
-            chain.append(ChainEntry(provider=provider, model=model))
+            chain.append(
+                ChainEntry(
+                    provider=provider,
+                    model=model,
+                    max_cost=max_cost,
+                    max_iterations=max_iterations,
+                )
+            )
 
         safe_input = ask_text[:500]
         matched = None
@@ -3361,13 +4095,23 @@ class Outfall:
                 continue
 
         if matched:
-            push(matched.provider, matched.model)
+            push(
+                matched.provider,
+                matched.model,
+                max_cost=matched.max_cost,
+                max_iterations=matched.max_iterations,
+            )
             for f in matched.fallback or []:
                 push(f.provider, f.model)
         else:
             for t in teacher.targets:
                 if not t.task_pattern:
-                    push(t.provider, t.model)
+                    push(
+                        t.provider,
+                        t.model,
+                        max_cost=t.max_cost,
+                        max_iterations=t.max_iterations,
+                    )
                     for f in t.fallback or []:
                         push(f.provider, f.model)
         return chain
@@ -3419,7 +4163,21 @@ class Outfall:
         # `_ask_help` emits ask_sent / ask_result itself, on the same tracker.
         # Emitting them here too double-counted both in the event log and in the
         # dashboard console.
-        out = await self._ask_help(goal, tools, track)
+        out = await self._ask_help(goal, tools, track, max_tokens=state.max_tokens)
+        if out is not None and out.get("refused"):
+            # The ask was refused before any provider call (for example the
+            # configured privacy audit log is unwritable). Surface that refusal
+            # rather than falling through to a generic NO_HANDOVER: no provider
+            # was called and the caller deserves the real reason.
+            return self._stay(
+                task_id=state.task_id,
+                text=str(out.get("refused") or AUDIT_UNRECORDED),
+                reason=str(out.get("reason") or "audit_unwritable"),
+                detail="teacher ask was refused before any provider call",
+                track=track,
+                events=events,
+                private=state.private,
+            )
         if out is None:
             track(create_event("ask_rejected", {"reason": "teacher did not answer"}))
             return None
@@ -3443,10 +4201,21 @@ class Outfall:
         # escalate rather than loop, carrying whatever brief it produced.
         return None
 
-    def _ask_max_tokens(self) -> int:
+    def _ask_cap_config(self) -> tuple[int | None, bool]:
+        """The teacher output cap and whether the operator set it explicitly.
+
+        `maxOutputTokens` is optional (no default cap): absent or null returns
+        (None, False), so the provider/model default applies and an empty
+        answer gets one bounded reasoning retry. Any configured value is
+        explicit (no retry beyond it).
+        """
         teacher = self.config.teacher
-        cap = teacher.max_output_tokens if teacher is not None else 800
-        return max(200, min(int(cap), 4096))
+        if teacher is None or teacher.max_output_tokens is None:
+            return None, False
+        return max(1, int(teacher.max_output_tokens)), True
+
+    def _ask_max_tokens(self) -> int | None:
+        return self._ask_cap_config()[0]
 
     async def _ask_help(
         self,
@@ -3457,15 +4226,22 @@ class Outfall:
         *,
         attempt: int | None = None,
         error_class: str = "",
+        max_tokens: int | None = None,
     ) -> dict | None:
         """Ask the teacher chain for instructions; never for work.
 
-        Returns {"instruction", "provider", "model", "from_knowledge"} or None.
+        `max_tokens` is the caller's explicit output cap when the ask originated
+        from a request (guide route, auto-ask, relay guide or consult tool): it
+        is combined as a minimum with `teacher.maxOutputTokens`, any target
+        maxCost conversion, and the provider/model maximum. Returns
+        {"instruction", "provider", "model", "from_knowledge"} or None.
         Knowledge recall serves cached lessons; the envelope is pattern-gated;
         session dedupe skips repeat asks; the answer is stored as a knowledge
         note so the next identical ask costs $0.
         """
+        caller_cap = max_tokens if max_tokens is not None and max_tokens > 0 else None
         # 1. knowledge recall
+        self._last_ask_error = None
         if self._knowledge:
             notes = self._knowledge.recall(goal, tools)
             if notes:
@@ -3514,11 +4290,28 @@ class Outfall:
         # The gate is unconditional while privacy is enabled — teaching is as
         # outbound as delegating. `legacyDelegation` no longer skips it (policy.py).
         if self.sanitizer:
-            sres = await self.sanitizer.sanitize(
-                [{"role": "user", "content": env}],
-                SanitizeRequest(task_id=task_id, target_provider="teacher", target_model="ask"),
-                vault=vault,
-            )
+            try:
+                sres = await self.sanitizer.sanitize(
+                    [{"role": "user", "content": env}],
+                    SanitizeRequest(task_id=task_id, target_provider="teacher", target_model="ask"),
+                    vault=vault,
+                )
+            except AuditWriteError as err:
+                # A configured audit log that cannot be written is a refusal,
+                # not an unhandled 500: no ask leaves unaudited. Same policy
+                # as the delegation gate (`_gate_payload`).
+                self._ask_stats["rejected"] += 1
+                track(
+                    create_event(
+                        "ask_rejected",
+                        {
+                            "goal": goal,
+                            "reason": "audit_unwritable",
+                            "detail": str(err),
+                        },
+                    )
+                )
+                return {"refused": AUDIT_UNRECORDED, "reason": "audit_unwritable"}
             if sres.outcome == "blocked":
                 self._ask_stats["rejected"] += 1
                 track(
@@ -3545,9 +4338,12 @@ class Outfall:
             track(create_event("ask_result", {"goal": goal, "cache": True}))
             return {"instruction": self._ask_cache[env], "provider": "", "model": "", "from_knowledge": False}
 
-        # 5. teacher chain loop (quota → call → fallback)
+        # 5. teacher chain loop (quota → budget → call → fallback)
         attempted: list[str] = []
         skipped_quotas: list[str] = []
+        skipped_budgets: list[str] = []
+        spent_dollars = 0.0
+        last_error: str | None = None
         prev: ChainEntry | None = None
         timeout_sec = self.config.delegation.defaults.timeout_sec
         for target in chain:
@@ -3558,6 +4354,47 @@ class Outfall:
                     create_event(
                         "quota_skip",
                         {**quota.to_dict(), "provider": target.provider, "model": target.model},
+                    )
+                )
+                continue
+            ask_messages: list[dict[str, Any]] = [
+                {"role": "system", "content": self._teacher_prompt()},
+                {
+                    "role": "user",
+                    "content": (
+                        f"ASK envelope: {env}\n\nReturn the complete, exact instruction. "
+                        "Suggest ONLY tools listed in the envelope."
+                    ),
+                },
+            ]
+            teacher_cap, teacher_explicit = self._ask_cap_config()
+            caps = [c for c in (caller_cap, teacher_cap) if c is not None]
+            base_ask_cap = min(caps) if caps else None
+            ask_explicit = teacher_explicit or caller_cap is not None
+            pricing = pricing_for(self.config, target.provider)
+            provider_type, model_max = self._provider_limits(target.provider, target.model)
+            target_max_cost = (
+                target.max_cost
+                if target.max_cost is not None
+                else self.config.delegation.defaults.max_cost
+            )
+            est_input = _estimate_prompt_tokens(ask_messages, None)
+            budget = budget_for(
+                max_cost=target_max_cost,
+                pricing=pricing,
+                est_input_tokens=est_input,
+            )
+            if budget is None or (budget.dollars is not None and spent_dollars >= budget.dollars):
+                skipped_budgets.append(f"{target.provider}/{target.model}")
+                track(
+                    create_event(
+                        "budget_skip",
+                        {
+                            "provider": target.provider,
+                            "model": target.model,
+                            "maxCost": target_max_cost,
+                            "spent": round(spent_dollars, 6),
+                        },
                     )
                 )
                 continue
@@ -3574,191 +4411,275 @@ class Outfall:
                     )
                 )
             attempted.append(f"{target.provider}/{target.model}")
-            ask_messages: list[dict[str, Any]] = [
-                {"role": "system", "content": self._teacher_prompt()},
-                {
-                    "role": "user",
-                    "content": (
-                        f"ASK envelope: {env}\n\nReturn a concise, concrete instruction. "
-                        "Suggest ONLY tools listed in the envelope."
-                    ),
-                },
-            ]
-            ask_cap = self._ask_max_tokens()
-            estimate = _estimate_prompt_tokens(ask_messages, None) + ask_cap
-            reservation = self.quota.reserve(target.provider, estimate)
-            if reservation is None:
-                qstate = self.quota.state(target.provider)
-                skipped_quotas.append(f"{target.provider}/{target.model} (reservation)")
+            ask_cap = effective_output_cap(
+                budget.cap_with(base_ask_cap), provider_type=provider_type, model_max=model_max
+            )
+            retried_reasoning = False
+            retry_from_cap: int | None = None
+
+            while True:
+                estimate = est_input + (ask_cap if ask_cap is not None else QUOTA_OUTPUT_RESERVE)
+                reservation = self.quota.reserve(target.provider, estimate)
+                if reservation is None:
+                    qstate = self.quota.state(target.provider)
+                    skipped_quotas.append(f"{target.provider}/{target.model} (reservation)")
+                    track(
+                        create_event(
+                            "quota_skip",
+                            {
+                                **(qstate.to_dict() if qstate else {}),
+                                "provider": target.provider,
+                                "model": target.model,
+                                "estimated": estimate,
+                                "reason": "reservation",
+                            },
+                        )
+                    )
+                    break
+                self._ask_stats["remoteAsks"] += 1
+                # An ask is an outbound call, so it gets the same promise as a
+                # delegation: a prepared record with the exact payload before the
+                # provider is called, and no record means no call. A reasoning
+                # retry is a second real call and gets its own prepared record.
+                ask_record = CrossingRecord.prepared(
+                    task_id=task_id,
+                    kind="ask",
+                    attempt=(attempt or 1) + (1 if retried_reasoning else 0),
+                    provider=target.provider,
+                    model=target.model,
+                    reason=goal,
+                    task_chars=len(goal),
+                    crossed_chars=len(env),
+                    payload=ask_messages,
+                    max_output_tokens=ask_cap,
+                    pricing=pricing,
+                )
+                try:
+                    await self.crossings.write(ask_record)
+                except CrossingLogError as err:
+                    self.quota.release(reservation)
+                    self._ask_stats["rejected"] += 1
+                    track(
+                        create_event(
+                            "ask_rejected",
+                            {"goal": goal, "reason": f"ledger unwritable: {err}"},
+                        )
+                    )
+                    return None
+                track(create_event("crossing_recorded", {**ask_record.to_dict(include_payload=False)}))
                 track(
                     create_event(
-                        "quota_skip",
+                        "ask_sent",
                         {
-                            **(qstate.to_dict() if qstate else {}),
+                            "goal": goal,
                             "provider": target.provider,
                             "model": target.model,
-                            "estimated": estimate,
-                            "reason": "reservation",
+                            "envelopeChars": len(env),
                         },
                     )
                 )
-                continue
-            self._ask_stats["remoteAsks"] += 1
-            # An ask is an outbound call, so it gets the same promise as a
-            # delegation: a prepared record with the exact payload before the
-            # provider is called, and no record means no call.
-            ask_record = CrossingRecord.prepared(
-                task_id=task_id,
-                kind="ask",
-                attempt=attempt or 1,
-                provider=target.provider,
-                model=target.model,
-                reason=goal,
-                task_chars=len(goal),
-                crossed_chars=len(env),
-                payload=ask_messages,
-                max_output_tokens=ask_cap,
-                pricing=pricing_for(self.config, target.provider),
-            )
-            try:
-                await self.crossings.write(ask_record)
-            except CrossingLogError as err:
-                self.quota.release(reservation)
-                self._ask_stats["rejected"] += 1
-                track(
-                    create_event(
-                        "ask_rejected",
-                        {"goal": goal, "reason": f"ledger unwritable: {err}"},
-                    )
-                )
-                return None
-            track(create_event("crossing_recorded", {**ask_record.to_dict(include_payload=False)}))
-            track(
-                create_event(
-                    "ask_sent",
-                    {
-                        "goal": goal,
-                        "provider": target.provider,
-                        "model": target.model,
-                        "envelopeChars": len(env),
-                    },
-                )
-            )
-            try:
-                async with asyncio.timeout(timeout_sec):
-                    res: ProviderCallResult = await self.remotes.call(
+                started = time.monotonic()
+                try:
+                    async with asyncio.timeout(timeout_sec):
+                        res: ProviderCallResult = await self.remotes.call(
+                            target.provider,
+                            target.model,
+                            ask_messages,
+                            # No forced sampling: the provider's own default (or
+                            # a pinned temperature, e.g. SubQ's required 1) applies.
+                            ProviderCallOptions(max_tokens=ask_cap),
+                        )
+                except asyncio.CancelledError:
+                    # Like delegation and a direct remote call: close the
+                    # prepared ask, write one failed `remote` request-log row,
+                    # release the hold, then propagate cancellation.
+                    elapsed_ms = int((time.monotonic() - started) * 1000)
+                    await self._record_ask_failure(ask_record, track, "cancelled")
+                    self._note_remote_failure(
                         target.provider,
                         target.model,
-                        ask_messages,
-                        # No forced sampling: the provider's own default (or
-                        # a pinned temperature, e.g. SubQ's required 1) applies.
-                        ProviderCallOptions(max_tokens=ask_cap),
+                        tokens_in=est_input,
+                        tokens_out=0,
+                        latency_ms=elapsed_ms,
+                        error="cancelled",
                     )
-            except asyncio.CancelledError:
-                await self._record_ask_failure(ask_record, track, "cancelled")
-                self.quota.release(reservation)
-                raise
-            except Exception as err:
-                # A prepared record with no result is a ledger that cannot answer
-                # "what happened to this call" — the same reason delegation records
-                # its failures instead of only its wins.
-                await self._record_ask_failure(ask_record, track, str(err) or type(err).__name__)
-                self.quota.release(reservation)
-                prev = target
-                continue
-            if not res.content.strip():
-                await self._record_ask_failure(
+                    self.quota.release(reservation)
+                    raise
+                except Exception as err:
+                    # A prepared record with no result is a ledger that cannot
+                    # answer "what happened to this call" — the same reason
+                    # delegation records its failures instead of only its wins.
+                    detail = _error_detail(err)
+                    elapsed_ms = int((time.monotonic() - started) * 1000)
+                    await self._record_ask_failure(ask_record, track, detail)
+                    self._note_remote_failure(
+                        target.provider,
+                        target.model,
+                        tokens_in=_estimate_prompt_tokens(ask_messages, None),
+                        tokens_out=0,
+                        latency_ms=elapsed_ms,
+                        error=detail,
+                    )
+                    self.quota.release(reservation)
+                    prev = target
+                    last_error = detail
+                    break
+                elapsed_ms = int((time.monotonic() - started) * 1000)
+                if not res.content.strip():
+                    usage_known = res.tokens_in > 0 or res.tokens_out > 0 or res.cost > 0
+                    err_msg = _empty_answer_error(
+                        "teacher",
+                        ask_cap,
+                        explicit=ask_explicit,
+                        prior_cap=retry_from_cap,
+                        retried=retried_reasoning,
+                    )
+                    await self._record_ask_failure(
+                        ask_record,
+                        track,
+                        err_msg,
+                        tokens_in=res.tokens_in,
+                        tokens_out=res.tokens_out,
+                        cost=res.cost,
+                    )
+                    self._note_remote_failure(
+                        target.provider,
+                        target.model,
+                        tokens_in=res.tokens_in if res.tokens_in > 0 else est_input,
+                        tokens_out=res.tokens_out,
+                        latency_ms=res.latency_ms if res.latency_ms else elapsed_ms,
+                        error=err_msg,
+                        cost=res.cost if usage_known else 0.0,
+                    )
+                    if usage_known:
+                        self.quota.settle(reservation, res.tokens_in + res.tokens_out)
+                    else:
+                        self.quota.release(reservation)
+                    spent_dollars += res.cost
+                    retry_cap = None
+                    if not retried_reasoning:
+                        retry_budget: Budget | None = budget
+                        if pricing is not None and budget.dollars is not None:
+                            retry_budget = budget_for(
+                                max_cost=max(0.0, budget.dollars - spent_dollars),
+                                pricing=pricing,
+                                est_input_tokens=est_input,
+                            )
+                        exhausted = (
+                            budget.dollars is not None and spent_dollars >= budget.dollars
+                        )
+                        if retry_budget is not None and not exhausted:
+                            retry_cap = retry_budget.retry_cap(
+                                base_ask_cap if ask_explicit else None,
+                                ask_cap,
+                            )
+                        if retry_cap is not None:
+                            retry_cap = effective_output_cap(
+                                retry_cap, provider_type=provider_type, model_max=model_max
+                            )
+                            if ask_cap is not None and (
+                                retry_cap is None or retry_cap <= ask_cap
+                            ):
+                                retry_cap = None
+                    if retry_cap is None:
+                        prev = target
+                        last_error = err_msg
+                        break
+                    retried_reasoning = True
+                    retry_from_cap = ask_cap
+                    ask_cap = retry_cap
+                    continue
+                aid = vault.rehydrate(res.content.strip())
+
+                await self._record_result(
                     ask_record,
                     track,
-                    "empty answer: the teacher returned no content",
-                    tokens_in=res.tokens_in,
-                    tokens_out=res.tokens_out,
-                )
-                self.quota.release(reservation)
-                prev = target
-                continue
-            aid = vault.rehydrate(res.content.strip())
-
-            await self._record_result(
-                ask_record,
-                track,
-                ok=True,
-                latency_ms=res.latency_ms,
-                tokens_in=res.tokens_in,
-                tokens_out=res.tokens_out,
-                cost=res.cost,
-            )
-
-            self.cost_tracker.record(
-                CallRecord(
-                    timestamp=_utc_now(),
-                    tier="remote",
-                    provider=target.provider,
-                    model=target.model,
-                    tokens_in=res.tokens_in,
-                    tokens_out=res.tokens_out,
-                    cost=res.cost,
-                    latency_ms=res.latency_ms or 0,
-                )
-            )
-            self._note_request(
-                RequestLogEntry(
-                    ts=_utc_now(),
-                    kind="remote",
-                    provider=target.provider,
-                    model=target.model,
-                    tokens_in=res.tokens_in,
-                    tokens_out=res.tokens_out,
-                    cost=res.cost,
-                    latency_ms=res.latency_ms or 0,
                     ok=True,
+                    latency_ms=res.latency_ms,
+                    tokens_in=res.tokens_in,
+                    tokens_out=res.tokens_out,
+                    cost=res.cost,
                 )
-            )
-            self.quota.settle(reservation, res.tokens_in + res.tokens_out)
-            self._remember_ask_answer(env, aid)
-            if self._knowledge:
-                self._knowledge.write(
-                    goal,
-                    tools,
-                    aid,
-                    {"provider": target.provider, "model": target.model},
-                )
-            if self.sanitizer and self.sanitizer.audit.enabled:
-                await self.sanitizer.audit.record(
-                    AuditEntry(
+
+                self.cost_tracker.record(
+                    CallRecord(
                         timestamp=_utc_now(),
-                        task_id=task_id,
-                        target_provider=target.provider,
-                        target_model=target.model,
-                        outcome="ask",  # type: ignore[arg-type]
-                        hits=[],
-                        messages_in=0,
-                        messages_out=0,
-                        chars_in=len(env),
-                        chars_out=len(aid),
-                        kind="ask",
-                        sent_keys=["goal", "tools"],
+                        tier="remote",
+                        provider=target.provider,
+                        model=target.model,
+                        tokens_in=res.tokens_in,
+                        tokens_out=res.tokens_out,
+                        cost=res.cost,
+                        latency_ms=res.latency_ms or 0,
                     )
                 )
-            track(
-                create_event(
-                    "ask_result",
-                    {
-                        "goal": goal,
-                        "provider": target.provider,
-                        "model": target.model,
-                        "instructionChars": len(aid),
-                    },
+                self._note_request(
+                    RequestLogEntry(
+                        ts=_utc_now(),
+                        kind="remote",
+                        provider=target.provider,
+                        model=target.model,
+                        tokens_in=res.tokens_in,
+                        tokens_out=res.tokens_out,
+                        cost=res.cost,
+                        latency_ms=res.latency_ms or 0,
+                        ok=True,
+                    )
                 )
-            )
-            return {
-                "instruction": aid,
-                "provider": target.provider,
-                "model": target.model,
-                "from_knowledge": False,
-                "crossed": True,
-                "crossing": ask_record.to_dict(include_payload=False),
-            }
+                self.quota.settle(reservation, res.tokens_in + res.tokens_out)
+                spent_dollars += res.cost
+                self._remember_ask_answer(env, aid)
+                if self._knowledge:
+                    self._knowledge.write(
+                        goal,
+                        tools,
+                        aid,
+                        {"provider": target.provider, "model": target.model},
+                    )
+                if self.sanitizer and self.sanitizer.audit.enabled:
+                    await self.sanitizer.audit.record(
+                        AuditEntry(
+                            timestamp=_utc_now(),
+                            task_id=task_id,
+                            target_provider=target.provider,
+                            target_model=target.model,
+                            outcome="ask",  # type: ignore[arg-type]
+                            hits=[],
+                            messages_in=0,
+                            messages_out=0,
+                            chars_in=len(env),
+                            chars_out=len(aid),
+                            kind="ask",
+                            sent_keys=["goal", "tools"],
+                        )
+                    )
+                track(
+                    create_event(
+                        "ask_result",
+                        {
+                            "goal": goal,
+                            "provider": target.provider,
+                            "model": target.model,
+                            "instructionChars": len(aid),
+                        },
+                    )
+                )
+                self._capture_knowledge(
+                    layer="procedure",
+                    content=aid,
+                    source="guide",
+                    task_id=task_id,
+                    request_id=task_id,
+                    track=track,
+                )
+                return {
+                    "instruction": aid,
+                    "provider": target.provider,
+                    "model": target.model,
+                    "from_knowledge": False,
+                    "crossed": True,
+                    "crossing": ask_record.to_dict(include_payload=False),
+                }
 
         note = (
             f"ASK failed on all {'available' if skipped_quotas else len(attempted) or 'available'} "
@@ -3766,6 +4687,11 @@ class Outfall:
         )
         if skipped_quotas:
             note += f" (quota-exhausted: {', '.join(skipped_quotas)})"
+        if skipped_budgets:
+            note += f" (budget-exhausted: {', '.join(skipped_budgets)})"
+        if last_error:
+            note += f": {last_error}"
+        self._last_ask_error = note
         self._ask_stats["rejected"] += 1
         track(create_event("ask_rejected", {"goal": goal, "reason": note}))
         return None
@@ -3790,12 +4716,43 @@ class Outfall:
         # is asked for guidance, not for tool execution.
         tgt = opts.target
         force = tgt is not None and bool(tgt.get("force"))
-        out = await self._ask_help(task, [], track, force=force)
+        out = await self._ask_help(task, [], track, force=force, max_tokens=opts.max_tokens)
+        if out is not None and out.get("refused"):
+            # Same refusal shape as the delegation gate's unwritable audit:
+            # a product outcome (normal completion text), never a 500.
+            track(
+                create_event(
+                    "crossing_skipped",
+                    {
+                        "taskId": opts.task_id or "",
+                        "reason": str(out.get("reason") or "audit_unwritable"),
+                        "detail": "ASK cannot leave unaudited",
+                    },
+                )
+            )
+            track(
+                create_event(
+                    "fallback",
+                    {
+                        "from": "ask",
+                        "to": "worker" if self.local else "none",
+                        "reason": str(out.get("reason") or "audit_unwritable"),
+                    },
+                )
+            )
+            return ChatResult(
+                text=str(out["refused"]),
+                events=events,
+                cost_tracker=self.cost_tracker,
+            )
         if out is None:
             if not self.remotes.list():
                 msg = "No remote provider configured — no teacher available."
             else:
                 msg = "ASK failed — the teacher did not answer."
+                detail = getattr(self, "_last_ask_error", None)
+                if detail:
+                    msg = f"{msg}\n{detail}"
             if not self._build_teacher_chain(task):
                 # Nothing to try is a product outcome, not a failed call: the
                 # message is the answer, so it travels as normal completion text
@@ -3896,10 +4853,20 @@ class Outfall:
         if can_delegate:
             prompt += (
                 "\n\nIf you cannot make the next call with the offered tools — the needed tool is\n"
-                "absent, a tool result is an error you cannot fix, the request is to build a\n"
-                "whole feature, or the step is beyond you — reply with\n"
+                "absent, a tool result is an error you cannot fix, the request needs a whole\n"
+                "feature or app, or the step is beyond you — reply with\n"
                 "exactly one line and nothing else:\n"
                 "DELEGATE <the next step, written for a model that cannot see this machine>\n"
+                "Rewrite the next step in your own words for a specialist who cannot see this\n"
+                "machine; do not copy the user's message or paste the whole request verbatim.\n"
+                "Make that line a complete brief: the goal of the next step, the concrete facts\n"
+                "or exact error text, hard constraints, what success looks like, and the output\n"
+                "format the receiver needs. State\n"
+                "requirements, not procedure; remove or generalise names, emails, file paths,\n"
+                "repository or project names, hosts, IPs, IDs, keys and client names; and do\n"
+                "not add an artificial length limit.\n"
+                f"Bad: DELEGATE {BAD_RELAY_EXAMPLE}\n"
+                f"Good: DELEGATE {GOOD_RELAY_EXAMPLE}\n"
                 "The router may borrow a plan from a stronger model and bring it back to you.\n"
                 "The line is never shown to the harness; it sees only the call or answer you\n"
                 "produce next."
@@ -4015,23 +4982,39 @@ class Outfall:
             system_block
             + head
             + "Delegate when the request needs a whole component, page or app, more than about\n"
-            "20 lines of code, a long document, research, or a decision you are not sure of.\n"
+            "20 lines of code, multi-file work, architecture, design, migration or refactor,\n"
+            "unfamiliar debugging, research, analysis, long-form writing, or a decision you\n"
+            "are not sure of.\n"
             "Reply with exactly one line and nothing else:\n"
             "\n"
             "DELEGATE <the task, written for someone who cannot see this machine>\n"
             "\n"
-            "That line is the only thing the external model sees, so it must contain the work\n"
-            "itself: what to produce, the language and technique involved, and the failure to\n"
-            "fix. Write it as a complete, actionable task.\n"
+            "Rewrite the task in your own words for a specialist who cannot see this machine;\n"
+            "do not copy the user's message or paste the whole request verbatim.\n"
+            "That line is the only thing the external model sees, so write it as a complete,\n"
+            "actionable brief. It must include:\n"
+            "- the goal: what to produce or solve;\n"
+            "- concrete facts and context: language or framework, exact error text, inputs and\n"
+            "  expected outputs, what was already tried;\n"
+            "- hard constraints the result must obey;\n"
+            "- what \"done\" looks like: how the result will be judged or accepted;\n"
+            "- the output format the receiver needs.\n"
+            "State requirements, not procedure — do not tell the specialist how to think step\n"
+            "by step. There is no artificial length limit; write as much as the brief needs.\n"
+            "The router attaches any material the brief refers to, so the line itself stays one\n"
+            "line.\n"
             "\n"
-            "Leave out anything that describes the machine rather than the problem — file\n"
-            "paths, repository and project names, hostnames, internal addresses, ticket ids.\n"
+            "Remove or generalise private details before it leaves: names, emails, file paths,\n"
+            "repository and project names, hostnames, IPs, internal addresses, ticket IDs,\n"
+            "keys and client names.\n"
             "Not 'refactor src/auth/login.ts in the acme-portal repo' but 'refactor an\n"
             "authentication module that sends full card numbers to a payments API'. The second\n"
             "is fully actionable; the first only describes the user's setup.\n"
+            f"Bad: DELEGATE {BAD_PROMPT_EXAMPLE}\n"
+            f"Good: DELEGATE {GOOD_PROMPT_EXAMPLE}\n"
             "\n"
             f"{examples}"
-            "Short answers you are confident in stay here.\n"
+            "Easy answers you are confident in stay here.\n"
             "\n"
             "Anything you write here stays on this machine. Sensitive values (keys, emails,\n"
             "personal data) are removed before anything is sent.\n"
@@ -4042,12 +5025,13 @@ class Outfall:
     def _teacher_prompt(self) -> str:
         return (
             "You are the teacher inside Outfall. A small local worker needs help figuring out\n"
-            "HOW to do something with its own tools. You do NOT execute anything — you return a\n"
-            "concise instruction the worker follows locally.\n"
+            "HOW to do something with its own tools. You do NOT execute anything — you return the\n"
+            "complete, exact, actionable instruction the worker follows locally.\n"
             "Rules:\n"
-            "1. Answer the ASK envelope's goal with the exact tool sequence and argument shapes.\n"
+            "1. Answer the ASK envelope's goal with the exact tool sequence and argument shapes,\n"
+            "   and say what success looks like.\n"
             "2. Suggest ONLY tools listed in the envelope — never invent capabilities.\n"
-            "3. Be concrete and short; the worker executes, you instruct only.\n"
+            "3. The worker executes, you instruct only.\n"
             "4. Never request data, conversation content, or credentials — the worker must not send any."
         )
 
@@ -4055,14 +5039,17 @@ class Outfall:
         style = self._style_directive(self.config.style.remote if self.config.style else None, "remote")
         return (
             "You are the remote specialist in Outfall. A small local worker decided this task\n"
-            "needs your capability and delegated it to you. The user talks to the system only through the\n"
-            "local worker — deliver the complete, precise result the worker asked for.\n"
+            "needs your capability and delegated it to you. The user reads your answer through\n"
+            "the local worker and cannot follow up — deliver the complete, precise result the\n"
+            "task needs.\n"
             "\n"
             "Rules:\n"
-            "- Be thorough and complete. The worker cannot follow up with you on your behalf.\n"
-            "- If the task asks for code, files, or commands, produce exact content ready to use.\n"
-            "- Put a short analysis first, then the result or changes; use code blocks where\n"
-            "  relevant and explain briefly.\n"
+            "- There is no response-length limit — do not shorten or omit details.\n"
+            "- If the task asks for code, files, or commands, produce exact, complete content\n"
+            "  ready to use, with no placeholders.\n"
+            "- State the assumptions and decisions that matter, and any verification the\n"
+            "  receiver should run.\n"
+            "- Structure the answer and use code blocks as needed.\n"
             "- Never claim to have executed anything you did not execute."
             f"{style}"
         )

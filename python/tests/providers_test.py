@@ -9,6 +9,7 @@ import pytest
 import respx
 
 from outfall.contracts import ProviderConfig
+from outfall.providers.health import parse_error_body, register_secret
 from outfall.providers.registry import RemoteProviderRegistry
 from outfall.providers.remote.anthropic import ANTHROPIC_BASE
 from outfall.providers.remote.base import ProviderCallOptions
@@ -23,7 +24,11 @@ OPENAI_BASE = "https://api.openai.com/v1"
 
 @respx.mock
 async def test_a_provider_can_pin_its_temperature() -> None:
-    """SubQ accepts only temperature 1; the default stays 0.1 and a caller wins."""
+    """SubQ requires temperature 1.0: provider config is a fixed constraint.
+
+    It wins over any caller-supplied value; without a pin the caller value is
+    sent and the default stays 0.1.
+    """
     route = respx.post(f"{OPENAI_BASE}/chat/completions").mock(
         return_value=httpx.Response(
             200,
@@ -38,8 +43,10 @@ async def test_a_provider_can_pin_its_temperature() -> None:
     try:
         await pinned.call("m", [{"role": "user", "content": "hi"}])
         assert json.loads(route.calls.last.request.content)["temperature"] == 1.0
-        await pinned.call("m", [{"role": "user", "content": "hi"}], ProviderCallOptions(temperature=0.3))
-        assert json.loads(route.calls.last.request.content)["temperature"] == 0.3
+        await pinned.call(
+            "m", [{"role": "user", "content": "hi"}], ProviderCallOptions(temperature=0.2)
+        )
+        assert json.loads(route.calls.last.request.content)["temperature"] == 1.0
     finally:
         await pinned.aclose()
 
@@ -47,8 +54,518 @@ async def test_a_provider_can_pin_its_temperature() -> None:
     try:
         await plain.call("m", [{"role": "user", "content": "hi"}])
         assert json.loads(route.calls.last.request.content)["temperature"] == 0.1
+        await plain.call(
+            "m", [{"role": "user", "content": "hi"}], ProviderCallOptions(temperature=0.2)
+        )
+        assert json.loads(route.calls.last.request.content)["temperature"] == 0.2
     finally:
         await plain.aclose()
+
+
+@respx.mock
+async def test_anthropic_temperature_is_pinned_when_configured_and_caller_otherwise() -> None:
+    """Anthropic gets the same provider-pinned constraint semantics."""
+    from outfall.providers.remote.anthropic import AnthropicConfig, AnthropicProvider
+
+    route = respx.post(f"{ANTHROPIC_BASE}/messages").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "content": [{"type": "text", "text": "ok"}],
+                "usage": {"input_tokens": 1, "output_tokens": 1},
+            },
+        )
+    )
+    plain = AnthropicProvider(AnthropicConfig(name="claude", api_key="k"))
+    try:
+        await plain.call("claude-3", [{"role": "user", "content": "hi"}])
+        assert "temperature" not in json.loads(route.calls.last.request.content)
+        await plain.call(
+            "claude-3", [{"role": "user", "content": "hi"}], ProviderCallOptions(temperature=0.4)
+        )
+        assert json.loads(route.calls.last.request.content)["temperature"] == 0.4
+    finally:
+        await plain.aclose()
+
+    pinned = AnthropicProvider(AnthropicConfig(name="claude", api_key="k", temperature=1.0))
+    try:
+        await pinned.call("claude-3", [{"role": "user", "content": "hi"}])
+        assert json.loads(route.calls.last.request.content)["temperature"] == 1.0
+        await pinned.call(
+            "claude-3", [{"role": "user", "content": "hi"}], ProviderCallOptions(temperature=0.2)
+        )
+        assert json.loads(route.calls.last.request.content)["temperature"] == 1.0
+    finally:
+        await pinned.aclose()
+
+    # Registry passes ProviderConfig.temperature through to the Anthropic provider.
+    reg = RemoteProviderRegistry()
+    reg.register(
+        ProviderConfig.model_validate(
+            {
+                "type": "anthropic",
+                "name": "claude",
+                "apiKey": "k",
+                "models": ["claude-3"],
+                "temperature": 1.0,
+                "enabled": True,
+            }
+        )
+    )
+    try:
+        await reg.call(
+            "claude", "claude-3", [{"role": "user", "content": "hi"}], ProviderCallOptions(temperature=0.2)
+        )
+        assert json.loads(route.calls.last.request.content)["temperature"] == 1.0
+    finally:
+        await reg.aclose()
+
+
+@respx.mock
+async def test_registry_openai_compat_pins_when_configured_and_keeps_caller_otherwise() -> None:
+    route = respx.post(f"{OPENAI_BASE}/chat/completions").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "model": "m",
+                "choices": [{"message": {"role": "assistant", "content": "ok"}}],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+            },
+        )
+    )
+    pinned = RemoteProviderRegistry()
+    pinned.register(
+        ProviderConfig.model_validate(
+            {
+                "type": "openai-compat",
+                "name": "subq",
+                "apiKey": "k",
+                "models": ["m"],
+                "temperature": 1.0,
+                "enabled": True,
+            }
+        )
+    )
+    try:
+        await pinned.call(
+            "subq", "m", [{"role": "user", "content": "hi"}], ProviderCallOptions(temperature=0.2)
+        )
+        assert json.loads(route.calls.last.request.content)["temperature"] == 1.0
+    finally:
+        await pinned.aclose()
+
+    plain = RemoteProviderRegistry()
+    plain.register(
+        ProviderConfig.model_validate(
+            {
+                "type": "openai-compat",
+                "name": "subq",
+                "apiKey": "k",
+                "models": ["m"],
+                "enabled": True,
+            }
+        )
+    )
+    try:
+        await plain.call(
+            "subq", "m", [{"role": "user", "content": "hi"}], ProviderCallOptions(temperature=0.3)
+        )
+        assert json.loads(route.calls.last.request.content)["temperature"] == 0.3
+    finally:
+        await plain.aclose()
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        (
+            '{"error": {"message": "Unsupported value: \'temperature\' must be 1."}}',
+            "Unsupported value: 'temperature' must be 1.",
+        ),
+        (
+            '{"type": "error", "error": {"type": "invalid_request_error", '
+            '"message": "max_tokens: must be greater than 0"}}',
+            "max_tokens: must be greater than 0",
+        ),
+        ('{"error": "plain error string"}', "plain error string"),
+        ('{"message": "top level message"}', "top level message"),
+        ('{"detail": "detail string"}', "detail string"),
+        ("plain text\nresponse", "plain text response"),
+        ("", ""),
+    ],
+)
+def test_parse_error_body_handles_openai_and_anthropic_shapes(body: str, expected: str) -> None:
+    assert parse_error_body(body) == expected
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ('{"error": {"detail": "nested detail"}}', "nested detail"),
+        ('{"error": {"error": {"message": "double nested"}}}', "double nested"),
+        (
+            '{"error": {"type": "invalid_request_error", "message": ""}, "message": "fallback"}',
+            "fallback",
+        ),
+        ('{"error_description": "oauth failure"}', "oauth failure"),
+    ],
+)
+def test_parse_error_body_handles_hidden_and_nested_json_fields(body: str, expected: str) -> None:
+    assert parse_error_body(body) == expected
+
+
+def test_parse_error_body_redacts_registered_unprefixed_key() -> None:
+    """A configured key with no detector prefix is scrubbed from the body text."""
+    key = "togetherKEYabcdefghijklmnopqrstuvwxyz0123"
+    register_secret(key)
+    out = parse_error_body(json.dumps({"error": {"message": f"bad key {key} supplied"}}))
+    assert key not in out
+    assert "[redacted]" in out
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "gsk_OTHERKEY1234567890ABCDEFGHIJKLMNOPQRST",
+        "csk-SYNTHETICKEY1234567890ABCDEFGHIJKLMNOP",
+        "xai-SYNTHETICKEY1234567890ABCDEFGHIJKLMNOP",
+        "pplx-SYNTHETICKEY1234567890ABCDEFGHIJKLMNOP",
+        "nvapi-SYNTHETICKEY1234567890ABCDEFGHIJKLMNOP",
+        "fw_SYNTHETICKEY1234567890ABCDEFGHIJKLMNOP",
+        "jina_SYNTHETICKEY1234567890ABCDEFGHIJKLMNOP",
+        "r8_SYNTHETICKEY1234567890ABCDEFGHIJKLMNOP",
+    ],
+)
+def test_parse_error_body_redacts_provider_key_prefix_shapes(key: str) -> None:
+    out = parse_error_body(json.dumps({"error": {"message": f"Invalid API key: {key}"}}))
+    assert key not in out
+    assert "[REDACTED:api-key]" in out
+
+
+@respx.mock
+async def test_provider_error_body_echoing_credentials_is_redacted(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """OpenAI's 401 repeats the presented key; it must not reach a log or API."""
+    key = "sk-proj-ABCDEFGHIJKLMNOPQRSTUV123456"
+    bearer = "Bearer abcdefghijklmnop123456"
+    respx.post(f"{OPENAI_BASE}/chat/completions").mock(
+        return_value=httpx.Response(
+            401,
+            json={
+                "error": {
+                    "message": f"Incorrect API key provided: {key}. Sent {bearer}."
+                }
+            },
+        )
+    )
+    reg = RemoteProviderRegistry()
+    reg.register(
+        ProviderConfig.model_validate(
+            {
+                "type": "openai-compat",
+                "name": "x",
+                "apiKey": key,
+                "models": ["m"],
+                "enabled": True,
+            }
+        )
+    )
+    try:
+        with pytest.raises(httpx.HTTPStatusError) as exc:
+            await reg.call("x", "m", [{"role": "user", "content": "hi"}])
+        message = str(exc.value)
+        assert "[REDACTED:api-key]" in message
+        assert "[REDACTED:bearer-token]" in message
+        assert key not in message and "abcdefghijklmnop123456" not in message
+        health = reg.pool_health("x")
+        assert health is not None
+        last_error = health.accounts[0].last_error or ""
+        assert key not in last_error
+        assert "[REDACTED:api-key]" in last_error
+        captured = capsys.readouterr()
+        assert key not in captured.out and key not in captured.err
+        assert "abcdefghijklmnop123456" not in captured.out
+    finally:
+        await reg.aclose()
+
+
+@respx.mock
+async def test_configured_key_is_scrubbed_even_without_a_known_shape(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Defense in depth: exact configured key values are scrubbed from errors.
+
+    Some provider keys have no recognizable prefix (Mistral, Together, Cohere,
+    private hosts), so the configured value itself is removed from the raised
+    exception detail, the health record and the registry stdout log.
+    """
+    key = "m1str4lKEYabcdefghijklmnopqrstuv"
+    respx.post(f"{ANTHROPIC_BASE}/messages").mock(
+        return_value=httpx.Response(
+            401,
+            json={
+                "type": "error",
+                "error": {
+                    "type": "authentication_error",
+                    "message": f"invalid x-api-key {key}",
+                },
+            },
+        )
+    )
+    reg = RemoteProviderRegistry()
+    reg.register(
+        ProviderConfig.model_validate(
+            {
+                "type": "anthropic",
+                "name": "custom-anthropic",
+                "apiKey": key,
+                "models": ["m"],
+                "enabled": True,
+            }
+        )
+    )
+    try:
+        with pytest.raises(httpx.HTTPStatusError) as exc:
+            await reg.call("custom-anthropic", "m", [{"role": "user", "content": "hi"}])
+        message = str(exc.value)
+        assert key not in message
+        assert "HTTP 401: invalid x-api-key [redacted]" in message
+        health = reg.pool_health("custom-anthropic")
+        assert health is not None
+        last_error = health.accounts[0].last_error or ""
+        assert key not in last_error and "[redacted]" in last_error
+        captured = capsys.readouterr()
+        assert key not in captured.out and key not in captured.err
+    finally:
+        await reg.aclose()
+
+
+@respx.mock
+async def test_openai_compat_400_surfaces_provider_message_without_secrets() -> None:
+    route = respx.post(f"{OPENAI_BASE}/chat/completions").mock(
+        return_value=httpx.Response(
+            400,
+            json={"error": {"message": "Unsupported value: 'temperature' must be 1."}},
+        )
+    )
+    p = OpenAICompatProvider(OpenAICompatConfig(name="subq", api_key="sk-secret-key"))
+    try:
+        with pytest.raises(httpx.HTTPStatusError) as exc:
+            await p.call(
+                "subq-savant-1.5",
+                [{"role": "user", "content": "hi"}],
+                ProviderCallOptions(temperature=0.2),
+            )
+    finally:
+        await p.aclose()
+    assert route.called
+    message = str(exc.value)
+    assert "HTTP 400: Unsupported value: 'temperature' must be 1." in message
+    assert "sk-secret-key" not in message
+    assert "Authorization" not in message
+
+
+@respx.mock
+async def test_openai_compat_probe_error_carries_the_bounded_provider_message() -> None:
+    respx.get(f"{OPENAI_BASE}/models").mock(
+        return_value=httpx.Response(
+            401,
+            json={
+                "error": {
+                    "message": "Incorrect API key: sk-proj-ABCDEFGHIJKLMNOPQRSTUV123456"
+                }
+            },
+        )
+    )
+    p = OpenAICompatProvider(OpenAICompatConfig(name="x", api_key="k"))
+    try:
+        err = await p.probe()
+    finally:
+        await p.aclose()
+    assert err is not None
+    assert err.startswith("HTTP 401: Incorrect API key:")
+    assert "sk-proj-ABCDEFGHIJKLMNOPQRSTUV123456" not in err
+    assert "[REDACTED:api-key]" in err
+
+
+@respx.mock
+async def test_openai_compat_streaming_400_body_is_bounded_and_sanitized() -> None:
+    """Streaming errors read the bounded provider body before raising."""
+    body = {"error": {"message": "bad\nrequest\t" + "x" * 2000}}
+    respx.post(f"{OPENAI_BASE}/chat/completions").mock(return_value=httpx.Response(400, json=body))
+    p = OpenAICompatProvider(OpenAICompatConfig(name="x", api_key="sk-secret-key"))
+    try:
+        with pytest.raises(httpx.HTTPStatusError) as exc:
+            await p.call("m", [{"role": "user", "content": "hi"}], ProviderCallOptions(stream=True))
+    finally:
+        await p.aclose()
+    message = str(exc.value)
+    assert message.startswith("HTTP 400: bad request ")
+    assert "x" * 100 in message
+    assert len(message) < 600
+    assert "\n" not in message and "\t" not in message
+    assert "sk-secret-key" not in message
+
+
+@respx.mock
+async def test_anthropic_400_surfaces_provider_message_and_bounds_plain_text() -> None:
+    from outfall.providers.remote.anthropic import AnthropicConfig, AnthropicProvider
+
+    route = respx.post(f"{ANTHROPIC_BASE}/messages").mock(
+        return_value=httpx.Response(
+            400,
+            json={
+                "type": "error",
+                "error": {
+                    "type": "invalid_request_error",
+                    "message": "max_tokens: must be greater than 0",
+                },
+            },
+        )
+    )
+    p = AnthropicProvider(AnthropicConfig(name="claude", api_key="sk-ant-secret"))
+    try:
+        with pytest.raises(httpx.HTTPStatusError) as exc:
+            await p.call("claude-3", [{"role": "user", "content": "hi"}])
+    finally:
+        await p.aclose()
+    assert route.called
+    message = str(exc.value)
+    assert "HTTP 400: max_tokens: must be greater than 0" in message
+    assert "sk-ant-secret" not in message
+
+    respx.post(f"{ANTHROPIC_BASE}/messages").mock(
+        return_value=httpx.Response(502, text="upstream gateway error: " + "y" * 1200)
+    )
+    p2 = AnthropicProvider(AnthropicConfig(name="claude", api_key="k"))
+    try:
+        with pytest.raises(httpx.HTTPStatusError) as exc2:
+            await p2.call("claude-3", [{"role": "user", "content": "hi"}], ProviderCallOptions(stream=True))
+    finally:
+        await p2.aclose()
+    message2 = str(exc2.value)
+    assert message2.startswith("HTTP 502: upstream gateway error:")
+    assert len(message2) < 600
+
+
+@respx.mock
+async def test_pinned_provider_temperature_and_400_detail_reach_the_crossing(tmp_path) -> None:
+    """SubQ root cause + error detail end to end through the router and ledger."""
+    from outfall.core.router import ChatMessagesOptions, Outfall, RouterDeps
+    from outfall.privacy.crossing import read_crossings
+
+    from .helpers import FakeLocal
+
+    route = respx.post(f"{OPENAI_BASE}/chat/completions").mock(
+        return_value=httpx.Response(
+            400,
+            json={"error": {"message": "Unsupported value: 'temperature' must be 1."}},
+        )
+    )
+    config = {
+        "providers": [
+            {
+                "name": "subq",
+                "type": "openai-compat",
+                "models": ["subq-savant-1.5"],
+                "apiKey": "sk-secret-key",
+                "temperature": 1.0,
+                "enabled": True,
+            }
+        ],
+        "privacy": {
+            "enabled": True,
+            "mode": "redact",
+            "blockOnCritical": True,
+            "auditLogPath": str(tmp_path / "audit.jsonl"),
+            "crossingLogPath": str(tmp_path / "crossings.jsonl"),
+        },
+        "knowledge": {"dir": str(tmp_path / "knowledge")},
+        "requestLog": {"enabled": True, "path": str(tmp_path / "requests.jsonl")},
+    }
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps(config), encoding="utf-8")
+    local = FakeLocal(["DELEGATE write a complete migration plan for the service"])
+    router = await Outfall.init(
+        str(path), RouterDeps(local=local)
+    )
+    try:
+        result = await router.chat_messages(
+            [{"role": "user", "content": "design a distributed migration"}],
+            ChatMessagesOptions(temperature=0.2),
+        )
+        await router.request_log.flush()
+    finally:
+        await router.stop()
+
+    assert route.called
+    sent = json.loads(route.calls.last.request.content)
+    assert sent["temperature"] == 1.0
+    assert "Unsupported value: 'temperature' must be 1." in result.text
+    assert "sk-secret-key" not in result.text
+    results = [row for row in read_crossings(str(tmp_path / "crossings.jsonl"), limit=100) if row["event"] == "result"]
+    assert len(results) == 1
+    error = results[0]["error"] or ""
+    assert results[0]["ok"] is False
+    assert "HTTP 400" in error
+    assert "Unsupported value: 'temperature' must be 1." in error
+    assert "sk-secret-key" not in str(results)
+    rows = [
+        json.loads(line)
+        for line in (tmp_path / "requests.jsonl").read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    failed = [row for row in rows if row["kind"] == "remote" and row["ok"] is False]
+    assert failed
+    assert "HTTP 400" in failed[0]["error"]
+    assert "Unsupported value: 'temperature' must be 1." in failed[0]["error"]
+    assert "sk-secret-key" not in (tmp_path / "requests.jsonl").read_text(encoding="utf-8")
+
+
+@respx.mock
+async def test_unpinned_provider_temperature_caller_wins_through_the_router(tmp_path) -> None:
+    from outfall.core.router import ChatMessagesOptions, Outfall, RouterDeps
+
+    from .helpers import FakeLocal
+
+    route = respx.post(f"{OPENAI_BASE}/chat/completions").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "model": "m",
+                "choices": [{"message": {"role": "assistant", "content": "ok"}}],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+            },
+        )
+    )
+    config = {
+        "providers": [
+            {
+                "name": "subq",
+                "type": "openai-compat",
+                "models": ["m"],
+                "apiKey": "sk-secret-key",
+                "enabled": True,
+            }
+        ],
+        "knowledge": {"dir": str(tmp_path / "knowledge")},
+    }
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps(config), encoding="utf-8")
+    router = await Outfall.init(
+        str(path),
+        RouterDeps(local=FakeLocal(["DELEGATE write a complete migration plan for the service"])),
+    )
+    try:
+        await router.chat_messages(
+            [{"role": "user", "content": "design a distributed migration"}],
+            ChatMessagesOptions(temperature=0.35),
+        )
+    finally:
+        await router.stop()
+    assert route.called
+    assert json.loads(route.calls.last.request.content)["temperature"] == 0.35
 
 
 @respx.mock

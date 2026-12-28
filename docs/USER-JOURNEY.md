@@ -82,15 +82,18 @@ Each tab answers one user question, in their words:
 A user must be able to go from *no key* to *delegation works* without opening
 `outfall.config.json`.
 
-## 4. Harness connection is a command, not a tutorial
+## 4. Harness connection is a base URL, not a tutorial
 
 ```bash
-outfall connect pi        # writes the provider block, prints what changed
-outfall connect claude    # same for an Anthropic-shaped client
+outfall connect --list    # prints base URLs, model ids and env snippets for any harness
+outfall connect pi        # optional: merges the provider block into pi's models.json
 ```
 
-The command prints the exact next command to run, and says what it wrote and
-where (with the backup path). No hand-assembled JSON, no model ids to copy.
+Any OpenAI- or Anthropic-compatible client connects with just the base URL, a
+gateway key and `model: router` — Pi is optional. The dashboard's "Connect a
+harness" panel and the startup block print the same base URLs from one source;
+the command says what it wrote and where (with the backup path) when it does
+write a file. No hand-assembled JSON, no model ids to copy.
 
 ## 5. What "full control" means, concretely
 

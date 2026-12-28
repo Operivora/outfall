@@ -161,7 +161,8 @@ async def test_an_empty_remote_answer_fails_over_instead_of_winning(tmp_path) ->
     }
 
     res = await router.chat("design a distributed ledger")
-    assert empty.calls == 1
+    # One bounded reasoning retry on the same target, then failover.
+    assert empty.calls == 2
     assert backup.calls == 1
     assert "ok from backup" in res.text
     assert any(e.type == "fallback" for e in res.events)
@@ -180,9 +181,12 @@ async def test_only_empty_answers_stays_local_and_says_so(tmp_path) -> None:
     }
 
     res = await router.chat("design a distributed ledger")
-    assert empty.calls == 1
+    # One bounded retry at a larger cap, then the all-empty target stays local.
+    assert empty.calls == 2
     assert "stayed on this" in res.text
     assert "empty answer" in res.text
+    assert "reasoning_only" in res.text
+    assert "bounded retry" in res.text
     # A dead end is a fallback, not a 500: the gateway still answers 200.
     assert not any(e.type == "error" for e in res.events)
     await router.stop()

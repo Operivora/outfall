@@ -33,6 +33,7 @@
   <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="12" r="4"/><path d="M12 12h9m-3 0v3m-3-3v2"/></symbol>
   <symbol id="i-activity" viewBox="0 0 24 24"><path d="M3 12h4l2.5-7 5 14 2.5-7h4"/></symbol>
   <symbol id="i-chart" viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></symbol>
+  <symbol id="i-book" viewBox="0 0 24 24"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v16H6.5A2.5 2.5 0 0 0 4 21.5Z"/><path d="M4 5.5v16M8.5 7.5h7M8.5 11.5h5"/></symbol>
   <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3.5 20 7v5.5c0 4.5-3.4 7.2-8 8.5-4.6-1.3-8-4-8-8.5V7l8-3.5Z"/><path d="m9 12 2 2 4-4"/></symbol>
   <symbol id="i-arrows" viewBox="0 0 24 24"><path d="M4 8h13m-4-4 4 4-4 4"/><path d="M20 16H7m4-4-4 4 4 4"/></symbol>
   <symbol id="i-branch" viewBox="0 0 24 24"><circle cx="6" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/><circle cx="18" cy="9" r="2.5"/><path d="M6 7.5v9M18 11.5c0 3-2.5 5-6 5"/></symbol>
@@ -179,6 +180,9 @@
       <button class="tab" data-tab="models" data-label="Models">
         <svg class="nav-ic" viewBox="0 0 24 24"><use href="#i-layers"/></svg><span class="nav-label">Models</span>
       </button>
+      <button class="tab" data-tab="knowledge" data-label="Knowledge">
+        <svg class="nav-ic" viewBox="0 0 24 24"><use href="#i-book"/></svg><span class="nav-label">Knowledge</span>
+      </button>
       <button class="tab" data-tab="runners" data-label="Runtimes">
         <svg class="nav-ic" viewBox="0 0 24 24"><use href="#i-server"/></svg><span class="nav-label">Runtimes</span>
       </button>
@@ -218,7 +222,7 @@
       <div class="side-status"><span class="dot" id="side-dot"></span><span id="side-status-text">gateway starting…</span></div>
       <div class="side-hw" id="hw"></div>
       <div class="side-ro" id="ro"></div>
-      <div class="side-version">outfall · v0.3.1 · privacy gated · <span id="ui-build">build pending</span></div>
+      <div class="side-version">outfall · v0.3.2 · privacy gated · <span id="ui-build">build pending</span></div>
     </div>
   </aside>
 
@@ -298,12 +302,66 @@
       </div>
     </section>
 
-    <section class="block" id="connect-block">
+    <section class="block" id="connect-block" aria-labelledby="connect-title">
       <div class="block-head">
-        <h2>Use it from a harness</h2>
-        <span class="micro-label">this gateway's real port and key</span>
+        <h2 id="connect-title">Connect a harness</h2>
+        <span class="micro-label" id="connect-sub">base URL · auth · model id</span>
       </div>
-      <div id="connect-body"></div>
+      <div id="connect-body">
+        <div class="connect-state" id="connect-loading" role="status">Loading connection details…</div>
+        <div class="err connect-state hidden" id="connect-error" role="alert">
+          <span id="connect-error-msg">Could not load connection details.</span>
+          <button type="button" class="btn sm ghost" id="connect-retry">retry</button>
+        </div>
+        <div class="empty connect-state hidden" id="connect-empty">
+          No connection details available from this gateway. Check that it exposes <code>/api/connect</code>.
+        </div>
+        <div class="connect-content hidden" id="connect-content">
+          <div class="connect-readonly hidden" id="connect-readonly" role="status">
+            Read-only gateway: connection details are informational. Config and model writes are disabled.
+          </div>
+          <div class="connect-facts">
+            <div class="connect-fact">
+              <span class="connect-fact-k">OpenAI base URL <i>Chat + Responses</i></span>
+              <code class="connect-fact-v" id="connect-openai-url">—</code>
+            </div>
+            <div class="connect-fact">
+              <span class="connect-fact-k">Anthropic base URL <i>Messages</i></span>
+              <code class="connect-fact-v" id="connect-anthropic-url">—</code>
+            </div>
+            <div class="connect-fact">
+              <span class="connect-fact-k">Auth</span>
+              <span class="connect-fact-v connect-auth-note" id="connect-auth-note">
+                <code>Authorization: Bearer &lt;gateway-key&gt;</code> or <code>x-api-key</code>;
+                <code>--llm-key</code> scopes <code>/v1/*</code> only.
+              </span>
+            </div>
+            <div class="connect-fact">
+              <span class="connect-fact-k">Model ids</span>
+              <div class="connect-model-ids" id="connect-models"></div>
+            </div>
+          </div>
+          <div class="connect-tabs" id="connect-tabs" role="tablist" aria-label="Connection snippets">
+            <button type="button" class="ctab on" role="tab" aria-selected="true" aria-controls="connect-snippet-panel" data-connect-tab="chat">OpenAI Chat</button>
+            <button type="button" class="ctab" role="tab" aria-selected="false" aria-controls="connect-snippet-panel" data-connect-tab="responses">OpenAI Responses</button>
+            <button type="button" class="ctab" role="tab" aria-selected="false" aria-controls="connect-snippet-panel" data-connect-tab="anthropic">Anthropic</button>
+            <button type="button" class="ctab" role="tab" aria-selected="false" aria-controls="connect-snippet-panel" data-connect-tab="curlsdk">curl / SDK</button>
+          </div>
+          <div class="connect-snippet-wrap" id="connect-snippet-panel" role="tabpanel" aria-label="Connection snippet">
+            <pre class="connect-snippet" id="connect-snippet" tabindex="0"></pre>
+            <div class="connect-snippet-bar">
+              <span class="connect-copy-status" id="connect-copy-status" role="status" aria-live="polite"></span>
+              <button type="button" class="btn sm" id="connect-copy" aria-label="Copy connection snippet">copy</button>
+            </div>
+          </div>
+          <p class="connect-matrix">
+            Harnesses are labelled <b>Certified</b> (wire fixture + recipe + recorded live run),
+            <b>Recipe</b> (compatible on paper, not yet live-certified), or <b>Gap</b> (unsupported
+            field, 400 names it). <a href="https://github.com/Operivora/outfall/blob/main/docs/HARNESS-ARCHITECTURE.md#6-compatibility-matrix" target="_blank" rel="noopener noreferrer" id="connect-matrix-link">Harness matrix · docs/HARNESS-ARCHITECTURE.md §6</a>.
+            Any OpenAI- or Anthropic-compatible harness works; Pi is optional.
+          </p>
+        </div>
+      </div>
     </section>
     <div class="split">
       <div class="stack">
@@ -482,6 +540,20 @@
       </div>
     </div>
     <div class="runner-grid" id="runner-cards"></div>
+    <section class="block" id="runtime-acquire-block">
+      <div class="block-head">
+        <h2>llama.cpp runtime</h2>
+        <span class="micro-label">pinned build · accelerator</span>
+      </div>
+      <div class="worker-body">
+        <div class="worker-control">
+          <select id="runtime-accelerator" aria-label="Accelerator for llama.cpp runtime"></select>
+          <button class="btn" id="runtime-acquire">acquire runtime</button>
+        </div>
+        <p class="note" id="runtime-accelerators">no hardware probe yet</p>
+        <div class="note hidden" id="runtime-acquire-result"></div>
+      </div>
+    </section>
   </section>
 
   <section class="panel-view" id="tab-worker">
@@ -566,6 +638,7 @@
           </div>
         </div>
         <div class="err hidden" id="worker-err"></div>
+        <div class="note hidden" id="worker-plan"></div>
       </div>
     </section>
 
@@ -842,6 +915,183 @@
       </div>
       <div class="empty hidden" id="decisions-empty">No decisions recorded yet. A turn will appear here as soon as one is routed.</div>
     </section>
+  </section>
+
+  <section class="panel-view" id="tab-knowledge" aria-labelledby="kb-title">
+    <div class="page-head">
+      <div>
+        <h1 id="kb-title">Knowledge</h1>
+        <p class="page-sub">Local Knowledge Box — facts, procedures, episodes and packs in plain files with a derived index. Review candidates, inspect provenance, and keep everything on this machine.</p>
+      </div>
+      <div class="row gap">
+        <button type="button" class="btn ghost sm" id="kb-refresh">refresh</button>
+      </div>
+    </div>
+
+    <div class="kb-readonly hidden" id="kb-readonly" role="status">
+      Read-only gateway: browsing is available; promote, reject, rollback, forget, add/import and settings saving are disabled.
+    </div>
+    <div class="kb-state" id="kb-loading" role="status">Loading Knowledge Box…</div>
+    <div class="err hidden" id="kb-error" role="alert">
+      <span id="kb-error-msg">Could not load the Knowledge Box.</span>
+      <button type="button" class="btn sm ghost" id="kb-retry">retry</button>
+    </div>
+
+    <div class="hidden" id="kb-content">
+      <section class="block" id="kb-store" aria-labelledby="kb-store-title">
+        <div class="block-head">
+          <h2 id="kb-store-title">Store status</h2>
+          <span class="micro-label" id="kb-store-sub">local files · derived index</span>
+        </div>
+        <div class="kb-status-cards" id="kb-status-cards"></div>
+        <div class="kv-grid" id="kb-status-kv"></div>
+        <div class="empty hidden" id="kb-status-empty">No store status reported by this gateway.</div>
+      </section>
+
+      <div class="split kb-split">
+        <section class="block grow" id="kb-entries" aria-labelledby="kb-entries-title">
+          <div class="block-head">
+            <h2 id="kb-entries-title">Entries</h2>
+            <span class="micro-label" id="kb-count">loading…</span>
+          </div>
+          <div class="kb-tabs" id="kb-layers" role="tablist" aria-label="Knowledge layers">
+            <button type="button" class="kbtab on" role="tab" aria-selected="true" data-kb-view="inbox">Inbox / Quarantine</button>
+            <button type="button" class="kbtab" role="tab" aria-selected="false" data-kb-view="fact">Facts</button>
+            <button type="button" class="kbtab" role="tab" aria-selected="false" data-kb-view="procedure">Procedures</button>
+            <button type="button" class="kbtab" role="tab" aria-selected="false" data-kb-view="episode">Episodes</button>
+            <button type="button" class="kbtab" role="tab" aria-selected="false" data-kb-view="pack">Packs</button>
+            <button type="button" class="kbtab" role="tab" aria-selected="false" data-kb-view="adapters">Adapters</button>
+          </div>
+          <div class="kb-toolbar" id="kb-toolbar">
+            <label class="kb-search">
+              <span class="kb-search-glyph">/</span>
+              <input id="kb-q" placeholder="Search facts, triggers, ids…" spellcheck="false" aria-label="Search Knowledge Box entries">
+            </label>
+            <button type="button" class="btn sm" id="kb-search-btn">search</button>
+            <label class="kb-review-wrap" id="kb-review-wrap">
+              <span class="micro-label">review</span>
+              <select id="kb-review" aria-label="Filter by review state">
+                <option value="">all reviews</option>
+                <option value="candidate">candidate</option>
+                <option value="promoted">promoted</option>
+                <option value="rejected">rejected</option>
+                <option value="retired">retired</option>
+              </select>
+            </label>
+          </div>
+          <div class="err hidden" id="kb-list-error" role="alert"></div>
+          <div class="kb-state hidden" id="kb-list-loading" role="status">Loading entries…</div>
+          <div class="hidden" id="kb-list-wrap">
+            <div class="kb-rows" id="kb-rows"></div>
+            <div class="empty hidden" id="kb-empty">No entries in this view yet.</div>
+            <div class="kb-pagination" id="kb-pagination">
+              <button type="button" class="btn ghost sm" id="kb-prev">prev</button>
+              <span class="micro-label" id="kb-page">0 of 0</span>
+              <button type="button" class="btn ghost sm" id="kb-next">next</button>
+            </div>
+          </div>
+          <div class="kb-adapters hidden" id="kb-adapters" role="note">
+            <b>Adapters — later work</b>
+            <p>No adapter training in 0.3.2. Eval-gated LoRA adapters are later work; this is a read-only placeholder.</p>
+          </div>
+        </section>
+
+        <section class="block" id="kb-detail" aria-labelledby="kb-detail-title">
+          <div class="block-head">
+            <h2 id="kb-detail-title">Entry</h2>
+            <span class="micro-label" id="kb-detail-sub">body · provenance · history</span>
+          </div>
+          <div class="empty" id="kb-detail-empty">Select an entry from the list to read its body, provenance and version history.</div>
+          <div class="kb-state hidden" id="kb-detail-loading" role="status">Loading entry…</div>
+          <div class="err hidden" id="kb-detail-error" role="alert"></div>
+          <div class="err hidden" id="kb-detail-action-err" role="alert"></div>
+          <div class="kb-msg hidden" id="kb-detail-msg" role="status"></div>
+          <div class="hidden" id="kb-detail-body"></div>
+        </section>
+      </div>
+
+      <section class="block" id="kb-settings" aria-labelledby="kb-settings-title">
+        <div class="block-head">
+          <h2 id="kb-settings-title">Knowledge settings</h2>
+          <span class="micro-label">local defaults · no cloud</span>
+        </div>
+        <div class="set-grid">
+          <div class="set-field">
+            <span>Store path (from status)</span>
+            <code class="kb-path" id="kb-store-path">—</code>
+            <small class="set-hint">Live path reported by the running gateway; <code>OUTFALL_KNOWLEDGE_DIR</code> overrides the config directory.</small>
+          </div>
+          <div class="set-field">
+            <span>Share of fit budget (0–0.20)</span>
+            <input id="kb-set-share" type="number" min="0" max="0.20" step="0.01" data-kb-write>
+            <small class="set-hint">Default 0.10; hard cap 0.20. 0 disables retrieval.</small>
+          </div>
+          <div class="set-field">
+            <span>Max entries per turn</span>
+            <input id="kb-set-maxentries" type="number" min="1" step="1" data-kb-write>
+            <small class="set-hint">Default 8; cap on retrieved entries.</small>
+          </div>
+          <div class="set-checks span2">
+            <label class="set-check"><input id="kb-set-enabled" type="checkbox" data-kb-write><span><b>Enabled</b><small>Default on. Everything stays local; the box opens no socket.</small></span></label>
+            <label class="set-check"><input id="kb-set-capture" type="checkbox" data-kb-write><span><b>Capture candidates</b><small>Default on. Deterministic filter; private, local-only and secret turns are never captured.</small></span></label>
+            <label class="set-check"><input id="kb-set-autopromote" type="checkbox" data-kb-write><span><b>Auto-promote</b><small>Default off. Promotion is a reviewed transition; workers propose, never promote.</small></span></label>
+          </div>
+        </div>
+        <p class="note">Defaults are local and on disk. No cloud sync and no embeddings opt-in in 0.3.2 — embeddings and adapters are later work. Changing the store directory stays in advanced config.</p>
+        <div class="row gap kb-settings-actions">
+          <button type="button" class="btn primary sm" id="kb-settings-save" data-kb-write>save knowledge settings</button>
+          <span class="micro-label" id="kb-settings-status" role="status"></span>
+        </div>
+        <div class="err hidden" id="kb-settings-err" role="alert"></div>
+      </section>
+
+      <section class="block" id="kb-write" aria-labelledby="kb-write-title">
+        <div class="block-head">
+          <h2 id="kb-write-title">Add / import</h2>
+          <span class="micro-label">writes require a writable gateway</span>
+        </div>
+        <div class="split kb-write-split">
+          <div>
+            <div class="kb-subhead">Manual candidate</div>
+            <div class="set-grid">
+              <div class="set-field"><span>Layer</span>
+                <select id="kb-add-layer" data-kb-write>
+                  <option value="fact">fact</option>
+                  <option value="procedure">procedure</option>
+                  <option value="episode">episode</option>
+                  <option value="pack">pack</option>
+                </select>
+              </div>
+              <div class="set-field"><span>Sensitivity</span>
+                <select id="kb-add-sensitivity" data-kb-write>
+                  <option value="internal">internal</option>
+                  <option value="public">public</option>
+                  <option value="private">private</option>
+                </select>
+              </div>
+              <div class="set-field"><span>Title (optional)</span><input id="kb-add-title" data-kb-write spellcheck="false" placeholder="short title"></div>
+              <div class="set-field"><span>Scope</span><input id="kb-add-scope" value="global" data-kb-write spellcheck="false" placeholder="global or project:&lt;hash&gt;"></div>
+              <div class="set-field span2"><span>Content</span><textarea id="kb-add-content" data-kb-write spellcheck="false" placeholder="A short, general lesson (≤ 8 KB)"></textarea></div>
+            </div>
+            <div class="row gap kb-actions">
+              <button type="button" class="btn primary sm" id="kb-add-btn" data-kb-write>add candidate</button>
+              <span class="micro-label" id="kb-add-status" role="status"></span>
+            </div>
+            <div class="err hidden" id="kb-add-err" role="alert"></div>
+          </div>
+          <div>
+            <div class="kb-subhead">Import manifest</div>
+            <div class="set-field"><span>Manifest JSON (entries + manifest)</span><textarea id="kb-import-json" data-kb-write spellcheck="false" placeholder='{"schemaVersion":1,"entries":[],"manifest":[]}'></textarea></div>
+            <div class="row gap kb-actions">
+              <button type="button" class="btn sm" id="kb-import-btn" data-kb-write>import</button>
+              <span class="micro-label" id="kb-import-status" role="status"></span>
+            </div>
+            <div class="err hidden" id="kb-import-err" role="alert"></div>
+            <p class="note">Imported procedures and packs are untrusted data, labelled untrusted, and cannot steer the worker or enter a brief. Private entries are never imported.</p>
+          </div>
+        </div>
+      </section>
+    </div>
   </section>
 
   <section class="panel-view" id="tab-config">

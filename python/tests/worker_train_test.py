@@ -10,6 +10,7 @@ module — and a silent training failure costs a whole run to discover.
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -291,6 +292,7 @@ def test_export_gguf_offline_uses_the_converter_it_is_given(tmp_path: Path) -> N
     assert Path(out["gguf"]).read_bytes().startswith(b"GGUF")
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the fake converter is a POSIX shell script")
 def test_export_gguf_quantises_and_keeps_the_f16_path(tmp_path: Path) -> None:
     """Q4_K_M instead of 7.7GB of f16, with the binary's own libraries on the path."""
     work = tmp_path / "worker"

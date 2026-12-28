@@ -23,10 +23,11 @@ import sys
 import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 from outfall.core.config import ConfigManager
 from outfall.core.secure_io import SECRET_FILE_MODE, write_private
+from outfall.gateway.onboarding import connect_lines
 
 PI_PROVIDER_ID = "outfall"
 PI_SCHEMA = "https://pi.dev/schemas/models.schema.json"
@@ -39,8 +40,9 @@ DEFAULT_GATEWAY_URL = "http://127.0.0.1:8787"
 #: exactly-honest window therefore makes pi ask for **1** output token on a task
 #: near the worker's limit — and the router carries that cap to the remote, so
 #: the specialist answers in one token. The headroom covers pi's safety reserve
-#: *and* the output budget we ask it for (4096 + 4096), so a full-length answer
-#: survives the clamp. It is pi's budgeting room only: the router still refuses
+#: and leaves room for a generous answer (`maxTokens` defaults to the whole
+#: advertised window, so pi's own clamp decides without a smaller Outfall cap).
+#: It is pi's budgeting room only: the router still refuses
 #: a turn that does not fit `local.nCtx` with a 400 that names both numbers,
 #: rather than letting the runtime truncate the prompt.
 PI_CONTEXT_HEADROOM = 8192
@@ -71,10 +73,19 @@ PI_COMPAT: dict[str, Any] = {
 }
 
 USAGE = """Usage:
+  outfall connect --list [--url URL]
   outfall connect pi [options]
 
-Writes (or updates) the `outfall` provider in pi's models.json, keeping every
-other provider in the file. Options:
+`connect --list` prints the generic base-URL connection info for ANY harness:
+the gateway base, the OpenAI base (/v1) and Anthropic base (root), the contract
+model ids, and copy-paste env snippets for OpenAI Chat, OpenAI Responses and
+Anthropic Messages. No secret is embedded — use the key printed by `outfall
+serve` (or `--api-key`) in the placeholder. `--url` overrides the default
+http://127.0.0.1:8787.
+
+`connect pi` writes (or updates) the `outfall` provider in pi's models.json,
+keeping every other provider in the file. It is optional — any OpenAI/Anthropic
+compatible client only needs the base URL. Options:
 
   --url URL            Gateway base URL (default http://127.0.0.1:8787)
   --api-key KEY        Literal key to store in the file
@@ -85,8 +96,9 @@ other provider in the file. Options:
                        clamps the output to what it thinks is left, and its own
                        project prompt must not eat the answer.
   --pi-window N        Override the context window advertised to pi.
-  --max-tokens N       Output cap pi should ask for
-                       (default: min(4096, max(1024, nCtx)))
+  --max-tokens N       Output budget pi should ask for (default: the
+                       advertised pi window, so pi's own clamp decides; capped
+                       at the window)
   --pi-config PATH     models.json path (default $PI_CODING_AGENT_DIR/models.json)
   --print              Print the merged document; write nothing
   --no-backup          Skip the timestamped backup of an existing models.json
@@ -123,6 +135,17 @@ def pi_window_for(context_window: int) -> int:
     return max(context_window + PI_CONTEXT_HEADROOM, PI_MIN_WINDOW)
 
 
+def pi_default_max_tokens(context_window: int, pi_window: int | None = None) -> int:
+    """The default output budget advertised to pi: the full advertised window.
+
+    pi clamps `max_tokens` to `contextWindow - prompt - CONTEXT_SAFETY_TOKENS`,
+    so declaring the whole window lets pi's own clamp decide without a smaller
+    Outfall cap truncating a frontier answer. The router still enforces the
+    worker's own `nCtx` bound and any explicit caller/operator cap.
+    """
+    return pi_window if pi_window is not None else pi_window_for(context_window)
+
+
 def provider_block(
     *,
     base_url: str,
@@ -136,6 +159,11 @@ def provider_block(
     """The provider entry pi needs to reach the router."""
     if not api_key and not api_key_env:
         raise PiConfigError("a provider block needs an API key or an env reference")
+    if max_tokens < 1:
+        raise PiConfigError("max_tokens must be a positive integer")
+    window = pi_window if pi_window is not None else pi_window_for(context_window)
+    if max_tokens > window:
+        max_tokens = window
     ids = list(dict.fromkeys(m.strip() for m in models if m.strip()))
     if not ids:
         raise PiConfigError("at least one model id is required")
@@ -157,7 +185,7 @@ def provider_block(
                 "name": labels.get(model, f"Outfall {model}"),
                 "reasoning": False,
                 "input": ["text"],
-                "contextWindow": pi_window if pi_window is not None else pi_window_for(context_window),
+                "contextWindow": window,
                 "maxTokens": max_tokens,
                 # The router's cost is the worker's (local) or the provider's
                 # (reported by /api/status); pi only needs a number it can
@@ -195,7 +223,7 @@ def read_models(path: Path) -> dict[str, Any]:
     if not path.exists():
         return {}
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, json.JSONDecodeError) as err:
         raise PiConfigError(f"cannot read {path}: {err}") from err
     if not isinstance(raw, dict):
@@ -235,7 +263,7 @@ def _option(args: list[str], i: int, name: str) -> tuple[str | None, int]:
     return None, i
 
 
-def _fail(msg: str) -> None:
+def _fail(msg: str) -> NoReturn:
     print(f"outfall connect: {msg}", file=sys.stderr)
     sys.exit(2)
 
@@ -244,9 +272,22 @@ async def main(args: list[str], config_path: str | None = None) -> None:
     if not args or args[0] in ("--help", "-h", "help"):
         print(USAGE)
         return
+    if args[0] in ("--list", "list"):
+        list_url = DEFAULT_GATEWAY_URL
+        i = 1
+        while i < len(args):
+            value, nxt = _option(args, i, "--url")
+            if value is not None:
+                list_url = value
+                i = nxt
+                continue
+            _fail(f"unknown option {args[i]!r}\n\n{USAGE}")
+            return
+        print("\n".join(connect_lines(list_url)))
+        return
     harness = args[0]
     if harness != "pi":
-        _fail(f"unknown harness {harness!r} (supported: pi)")
+        _fail(f"unknown harness {harness!r} (supported: pi; use --list for base-URL info)")
 
     # Resolved after the existing models.json is read: rerunning without --url
     # must keep the provider's base URL (a tunnel, a remote gateway), not
@@ -299,6 +340,8 @@ async def main(args: list[str], config_path: str | None = None) -> None:
                 max_tokens = int(value)
             except ValueError:
                 _fail(f"--max-tokens must be an integer, got {value!r}")
+            if max_tokens < 1:
+                _fail("--max-tokens must be positive")
             i = nxt
             continue
         value, nxt = _option(args, i, "--pi-window")
@@ -346,9 +389,10 @@ async def main(args: list[str], config_path: str | None = None) -> None:
         _fail(f"context window must be positive, got {n_ctx}")
     if max_tokens is None:
         # The worker turn is capped by the router to the room its own context
-        # has left; this is the *remote* answer budget, and a small cap here
-        # truncates a specialist answer mid-sentence (pi asks for exactly this).
-        max_tokens = min(4096, max(1024, n_ctx))
+        # has left; this is the *remote* answer budget. No small artificial cap
+        # here: advertise the full pi window so pi's own clamp (window - prompt
+        # - safety) decides and a specialist answer is not truncated mid-sentence.
+        max_tokens = pi_default_max_tokens(n_ctx, pi_window)
 
     path = models_path or pi_models_path()
     existing = read_models(path)
@@ -376,13 +420,17 @@ async def main(args: list[str], config_path: str | None = None) -> None:
     backup_path = write_models(path, document, backup=backup)
 
     key_line = f"${api_key_env} (from the environment)" if api_key_env else "literal (stored in that file)"
+    effective_max_tokens = block["models"][0]["maxTokens"] if block["models"] else max_tokens
+    max_note = f"max out {effective_max_tokens}"
+    if effective_max_tokens != max_tokens:
+        max_note += f" (requested {max_tokens}, capped at pi window)"
     lines = [
         f"pi config:  {path} (owner-only)",
         f"provider:   {PI_PROVIDER_ID}",
         f"base url:   {block['baseUrl']}{' (kept; pass --url to change)' if kept_url else ''}",
         f"key:        {key_line}",
         f"models:     {', '.join(m['id'] for m in block['models'])}"
-        f" (worker ctx {n_ctx}, pi window {window}, max out {max_tokens})",
+        f" (worker ctx {n_ctx}, pi window {window}, {max_note})",
     ]
     if backup_path is not None:
         lines.append(f"backup:     {backup_path}")
@@ -402,7 +450,9 @@ __all__ = [
     "merge_models",
     "normalise_base_url",
     "pi_agent_dir",
+    "pi_default_max_tokens",
     "pi_models_path",
+    "pi_window_for",
     "provider_block",
     "read_models",
     "write_models",

@@ -185,7 +185,7 @@ def write_config(root: Path, provider_port: int) -> Path:
         "delegation": {
             "targets": [{"taskPattern": ".*", "provider": "demo-frontier", "model": "demo-remote"}],
             "fallback": [],
-            "defaults": {"maxCost": 1.0, "maxIterations": 3, "timeoutSec": 30},
+            "defaults": {"maxIterations": 3, "timeoutSec": 30},
         },
         "privacy": {
             "enabled": True,

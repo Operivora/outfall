@@ -1,7 +1,7 @@
 """M4 tests: RemoteWorkerProvider (fake remote).
 
 The Ollama worker provider used to be tested here too. It is gone — one runner,
-llama.cpp behind `local.provider: "completions"` (historical notes §0.1) — and the
+llama.cpp behind `local.provider: "completions"` (docs/history/ROADMAP.md §0.1) — and the
 surviving worker host is covered by `completion_host_test.py` and
 `worker_host_conformance_test.py`.
 """
@@ -94,3 +94,61 @@ async def test_remote_worker_before_load_raises() -> None:
     p = RemoteWorkerProvider(FakeRemote("x"), "m")
     with pytest.raises(RuntimeError, match="not loaded"):
         await p.generate([{"role": "user", "content": "hi"}])
+
+
+async def test_remote_worker_probe_error_is_redacted_in_stats_and_status(
+    tmp_path,  # noqa: ANN001
+) -> None:
+    """P3: a configured key echoed by a failing remote probe never surfaces."""
+    import json
+
+    import httpx
+
+    from outfall.core.router import Outfall, RouterDeps
+    from outfall.gateway.api import status_snapshot
+    from outfall.providers.health import register_secret
+
+    key = "worker-synthetic-secret-key-9f8e7d6c5b4a"
+    register_secret(key)
+
+    class _RaisingRemote(FakeRemote):
+        async def probe(self) -> str | None:
+            raise httpx.ConnectError(f"proxy rejected key {key}")
+
+    local = RemoteWorkerProvider(_RaisingRemote("worker-host"), "worker-model")
+    await local.load("worker-model")
+    await local.probe()
+    stats = local.stats()
+    assert stats.status == "error"
+    assert stats.error is not None
+    assert key not in stats.error
+    assert "[redacted]" in stats.error
+
+    cfg = tmp_path / "config.json"
+    cfg.write_text(
+        json.dumps(
+            {
+                "privacy": {"enabled": False},
+                "knowledge": {"dir": str(tmp_path / "knowledge")},
+                "requestLog": {"enabled": False},
+            }
+        ),
+        encoding="utf-8",
+    )
+    router = await Outfall.init(str(cfg), RouterDeps(local=local))
+    try:
+        snapshot = json.dumps(status_snapshot(router))
+    finally:
+        await router.stop()
+    assert key not in snapshot
+    assert "[redacted]" in snapshot
+
+
+@pytest.mark.parametrize("raw", ["hello <|", "hello </", "keep <|notag"])
+async def test_remote_worker_preserves_unclosed_bare_trailing_openers(raw: str) -> None:
+    """The provider keeps an unclosed bare `<|`/`</` tail; the router may trim."""
+    remote = FakeRemote("worker-host", result=raw)
+    provider = RemoteWorkerProvider(remote, "granite-4.2-8b")
+    await provider.load("granite-4.2-8b")
+    result = await provider.generate([{"role": "user", "content": "ping"}], GenerateOptions())
+    assert result.text == raw

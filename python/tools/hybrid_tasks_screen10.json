@@ -1,0 +1,248 @@
+[
+  {
+    "id": "P01",
+    "category": "professional-writing",
+    "difficulty": "easy",
+    "prompt": "Draft a short email to a client apologizing for a missed delivery deadline and explaining the new delivery date.",
+    "checks": {
+      "min_words": 70,
+      "must_match": [
+        [
+          "apolog|sorry|regret"
+        ],
+        [
+          "delivery|ship|arrive"
+        ],
+        [
+          "new date|reschedul|by (monday|tuesday|wednesday|thursday|friday|next)"
+        ]
+      ],
+      "must_not": []
+    }
+  },
+  {
+    "id": "P07",
+    "category": "business-operations",
+    "difficulty": "medium",
+    "prompt": "A 12-person landscaping company gets 70% of its revenue from three clients and loses money on one of them. Recommend a practical plan to reduce client concentration risk over the next 6 months.",
+    "checks": {
+      "min_words": 150,
+      "must_match": [
+        [
+          "concentration|diversif|risk"
+        ],
+        [
+          "client"
+        ],
+        [
+          "6 month|six month|six-month"
+        ],
+        [
+          "pipeline|sales|lead|new business"
+        ]
+      ],
+      "must_not": []
+    }
+  },
+  {
+    "id": "P10",
+    "category": "business-operations",
+    "difficulty": "hard",
+    "prompt": "Create a decision memo choosing between two suppliers for a fast-growing ecommerce brand. Supplier A is 10% cheaper but has an 8-week lead time. Supplier B is 10% more expensive with a 4-week lead time and a better quality record. Make a recommendation.",
+    "checks": {
+      "min_words": 140,
+      "must_match": [
+        [
+          "Supplier A|A is"
+        ],
+        [
+          "Supplier B|B is"
+        ],
+        [
+          "recommend"
+        ],
+        [
+          "lead time"
+        ],
+        [
+          "quality"
+        ]
+      ],
+      "must_not": []
+    }
+  },
+  {
+    "id": "P13",
+    "category": "finance-quant",
+    "difficulty": "medium",
+    "prompt": "A small company has monthly revenue $120,000, COGS $54,000, rent $18,000, payroll $36,000, marketing $9,000, and other costs $6,000. Calculate gross margin, net profit (or loss), and suggest two cost actions.",
+    "checks": {
+      "min_words": 100,
+      "must_match": [
+        [
+          "gross margin"
+        ],
+        [
+          "55%|55"
+        ],
+        [
+          "loss|negative|-$3|\\$-3|\\-3,000|-3,000"
+        ],
+        [
+          "marketing|rent|payroll|COGS"
+        ]
+      ],
+      "must_not": []
+    }
+  },
+  {
+    "id": "P17",
+    "category": "finance-quant",
+    "difficulty": "hard",
+    "prompt": "Compare two mortgage offers on a $300,000 loan: Option A is 6.25% for 30 years; Option B is 6.75% for 25 years. Calculate the monthly principal and interest payment for each and state which has lower total interest.",
+    "checks": {
+      "min_words": 70,
+      "must_match": [
+        [
+          "1,847|1847"
+        ],
+        [
+          "2,072|2072|2,073|2073"
+        ],
+        [
+          "interest"
+        ],
+        [
+          "Option A|A has|A is"
+        ]
+      ],
+      "must_not": []
+    }
+  },
+  {
+    "id": "P19",
+    "category": "hr-management",
+    "difficulty": "medium",
+    "prompt": "Create a structured interview guide for hiring a customer success manager at a 30-person B2B software company. Include six questions mapped to competencies and a simple scoring rubric.",
+    "checks": {
+      "min_words": 160,
+      "must_match": [
+        [
+          "competenc"
+        ],
+        [
+          "rubric|score|scoring"
+        ],
+        [
+          "question"
+        ],
+        [
+          "customer"
+        ]
+      ],
+      "must_not": []
+    }
+  },
+  {
+    "id": "P25",
+    "category": "education-training",
+    "difficulty": "medium",
+    "prompt": "Create a one-page training handout for new cafe staff on handling an angry customer. Include a five-step response, three phrases to use, and two phrases to avoid.",
+    "checks": {
+      "min_words": 130,
+      "must_match": [
+        [
+          "five-step|5-step|step"
+        ],
+        [
+          "phrase"
+        ],
+        [
+          "avoid"
+        ],
+        [
+          "angry|upset|customer"
+        ]
+      ],
+      "must_not": []
+    }
+  },
+  {
+    "id": "P34",
+    "category": "marketing-sales",
+    "difficulty": "medium",
+    "prompt": "Write a launch email for a new budget-planning app for young professionals. Include a subject line, three benefit-led bullets, and a clear call to action.",
+    "checks": {
+      "min_words": 90,
+      "must_match": [
+        [
+          "subject"
+        ],
+        [
+          "benefit|bullet|✓|\\*|\\-"
+        ],
+        [
+          "call to action|sign up|start|try"
+        ],
+        [
+          "app|budget"
+        ]
+      ],
+      "must_not": []
+    }
+  },
+  {
+    "id": "P39",
+    "category": "software-technical",
+    "difficulty": "hard",
+    "prompt": "Review this login flow for security risks and list the top five fixes in priority order: the user enters email and password, the server checks them against the database and returns a token stored in localStorage; password reset emails a temporary password in plain text.",
+    "checks": {
+      "min_words": 150,
+      "must_match": [
+        [
+          "localStorage|local storage|XSS"
+        ],
+        [
+          "plain text|plaintext|reset|email"
+        ],
+        [
+          "hash|bcrypt|argon"
+        ],
+        [
+          "rate limit|brute|lockout"
+        ],
+        [
+          "priority|first"
+        ]
+      ],
+      "must_not": []
+    }
+  },
+  {
+    "id": "P47",
+    "category": "data-extraction",
+    "difficulty": "easy",
+    "prompt": "Extract the required fields as JSON from this note: 'Hi, this is Priya Sharma from Northwind Traders. Please invoice us for $1,250 by March 15.' Fields: name, company, amount, due_date.",
+    "checks": {
+      "min_words": 10,
+      "must_match": [
+        [
+          "\"?name\"?\\s*[:=]"
+        ],
+        [
+          "Priya Sharma"
+        ],
+        [
+          "Northwind Traders"
+        ],
+        [
+          "1,?250"
+        ],
+        [
+          "March 15"
+        ]
+      ],
+      "must_not": []
+    }
+  }
+]

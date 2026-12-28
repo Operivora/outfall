@@ -341,17 +341,20 @@ def machine_identifiers(deny_list: list[str] | None = None) -> list[str]:
                 names.add(raw.split(".")[0])
     except Exception:
         pass
-    try:
-        import pwd
+    getuid = getattr(os, "getuid", None)
+    if getuid is not None:
+        try:
+            import importlib
 
-        entry = pwd.getpwuid(os.getuid())
-        if entry.pw_gecos:
-            full = entry.pw_gecos.split(",")[0].strip()
-            if full:
-                names.add(full)
-                names.update(part for part in re.split(r"\s+", full) if len(part) >= 5)
-    except (ImportError, KeyError, OSError):
-        pass
+            pwd_mod = importlib.import_module("pwd")
+            entry = pwd_mod.getpwuid(getuid())
+            if entry.pw_gecos:
+                full = entry.pw_gecos.split(",")[0].strip()
+                if full:
+                    names.add(full)
+                    names.update(part for part in re.split(r"\s+", full) if len(part) >= 5)
+        except (ImportError, KeyError, OSError):
+            pass
     names.update(_git_identifiers(Path.cwd()))
     names.update(deny_list or [])
 

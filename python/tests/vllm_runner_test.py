@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 from types import SimpleNamespace
 from typing import Any
 
@@ -103,6 +104,7 @@ def test_start_without_binary(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None
     assert "OUTFALL_VLLM_BIN" in runner.last_error
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the fake vllm is a POSIX shell script")
 def test_start_reports_the_log_when_the_process_exits(tmp_path) -> None:
     script = tmp_path / "fake-vllm"
     script.write_text('#!/bin/sh\necho "vllm boom" >&2\nexit 3\n', encoding="utf-8")

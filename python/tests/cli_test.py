@@ -144,3 +144,17 @@ async def test_validate_passes_on_good_config(tmp_path) -> None:
 
 def test_find_serve_pids_runs_here() -> None:
     assert isinstance(find_serve_pids(), list)
+
+
+def test_kill_detection_requires_a_real_outfall_entry_point() -> None:
+    """`outfall`/`serve` as words in another process's arguments are not a gateway."""
+    from outfall.cli import kill
+
+    assert not kill._looks_like_serve(["/usr/bin/vim", "outfall", "serve"])
+    assert not kill._looks_like_serve(["/usr/bin/python3", "/home/u/outfall_monitor.py", "serve"])
+    assert not kill._looks_like_serve(["/usr/bin/vim", "run", "outfall", "serve"])
+    assert kill._looks_like_serve(
+        ["/home/u/outfall/python/.venv/bin/python", "/home/u/outfall/python/.venv/bin/outfall", "serve"]
+    )
+    assert kill._looks_like_serve(["/usr/bin/python3", "-m", "outfall.cli", "serve", "--port", "8787"])
+    assert kill._looks_like_serve(["uv", "run", "outfall", "serve", "--port", "8787"])

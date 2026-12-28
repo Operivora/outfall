@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import stat
+import sys
 
 import pytest
 
@@ -54,6 +55,35 @@ def test_the_provider_block_enables_what_the_router_honours_and_disables_the_res
     assert model["contextWindow"] == connect.pi_window_for(4096) == connect.PI_MIN_WINDOW
     assert model["maxTokens"] == 1024
     assert model["input"] == ["text"]
+
+
+def test_default_max_tokens_is_the_generous_pi_window() -> None:
+    assert connect.pi_default_max_tokens(4096) == connect.pi_window_for(4096) == 32768
+    assert connect.pi_default_max_tokens(4096, 65536) == 65536
+    assert connect.pi_default_max_tokens(16384) > 4096
+    block = connect.provider_block(
+        base_url="http://127.0.0.1:8890",
+        api_key="k",
+        context_window=4096,
+        max_tokens=connect.pi_default_max_tokens(4096),
+    )
+    model = block["models"][0]
+    assert model["maxTokens"] == model["contextWindow"] == 32768
+
+
+def test_an_explicit_max_tokens_can_clamp_to_the_advertised_window() -> None:
+    block = connect.provider_block(
+        base_url="http://127.0.0.1:8890",
+        api_key="k",
+        context_window=4096,
+        max_tokens=99_999,
+    )
+    model = block["models"][0]
+    assert model["maxTokens"] == model["contextWindow"] == 32768
+    with pytest.raises(connect.PiConfigError):
+        connect.provider_block(
+            base_url="http://127.0.0.1:8890", api_key="k", context_window=4096, max_tokens=0
+        )
 
 
 def test_the_window_leaves_room_for_pis_safety_reserve_and_the_answer() -> None:
@@ -162,8 +192,9 @@ def test_write_is_owner_only_and_leaves_a_backup(tmp_path) -> None:
     backup = connect.write_models(path, {"providers": {"outfall": {}}})
 
     assert backup is not None and backup.exists()
-    assert _mode(path) == 0o600
-    assert _mode(backup) == 0o600
+    if sys.platform != "win32":  # Windows chmod has no POSIX mode bits
+        assert _mode(path) == 0o600
+        assert _mode(backup) == 0o600
     assert json.loads(path.read_text(encoding="utf-8"))["providers"] == {"outfall": {}}
     assert json.loads(backup.read_text(encoding="utf-8")) == {"providers": {}}
 
@@ -196,8 +227,9 @@ async def test_connect_pi_writes_a_callable_provider(tmp_path, capsys) -> None:
     provider = document["providers"]["outfall"]
     assert provider["apiKey"] == "secret-key"
     assert [m["id"] for m in provider["models"]] == ["router", "local"]
-    assert provider["models"][0]["maxTokens"] == 4096
-    assert _mode(path) == 0o600
+    assert provider["models"][0]["maxTokens"] == connect.pi_window_for(4096) == 32768
+    if sys.platform != "win32":  # Windows chmod has no POSIX mode bits
+        assert _mode(path) == 0o600
     out = capsys.readouterr().out
     assert "provider:   outfall" in out
     assert "next:       pi --provider outfall --model router" in out
@@ -212,6 +244,56 @@ async def test_connect_pi_defaults_to_router_local_guide(tmp_path) -> None:
     provider = document["providers"]["outfall"]
     assert [m["id"] for m in provider["models"]] == ["router", "local", "guide"]
     assert provider["models"][2]["name"] == "Outfall guide (frontier consult)"
+    assert provider["models"][0]["maxTokens"] == connect.pi_default_max_tokens(4096) == 32768
+
+
+async def test_connect_pi_keeps_the_explicit_max_tokens_override(tmp_path, capsys) -> None:
+    path = tmp_path / "models.json"
+    await connect.main(
+        [
+            "pi",
+            "--api-key",
+            "k",
+            "--pi-config",
+            str(path),
+            "--context",
+            "4096",
+            "--max-tokens",
+            "8192",
+        ]
+    )
+    provider = json.loads(path.read_text(encoding="utf-8"))["providers"]["outfall"]
+    assert provider["models"][0]["maxTokens"] == 8192
+
+
+async def test_connect_pi_prints_the_clamped_effective_max_tokens(tmp_path, capsys) -> None:
+    path = tmp_path / "models.json"
+    await connect.main(
+        [
+            "pi",
+            "--api-key",
+            "k",
+            "--pi-config",
+            str(path),
+            "--context",
+            "4096",
+            "--max-tokens",
+            "999999",
+        ]
+    )
+    provider = json.loads(path.read_text(encoding="utf-8"))["providers"]["outfall"]
+    assert provider["models"][0]["maxTokens"] == connect.pi_window_for(4096) == 32768
+    out = capsys.readouterr().out
+    assert "max out 32768" in out
+    assert "requested 999999" in out
+    assert "max out 999999" not in out
+
+
+async def test_connect_pi_help_describes_the_generous_default(capsys) -> None:
+    await connect.main(["--help"])
+    out = capsys.readouterr().out
+    assert "advertised pi window" in out
+    assert "min(4096, max(1024, nCtx))" not in out
 
 
 async def test_rerunning_without_url_keeps_the_existing_base_url(tmp_path, capsys) -> None:

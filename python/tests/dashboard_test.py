@@ -86,6 +86,35 @@ async def test_the_chat_renders_remote_markdown(tmp_path) -> None:
         await gw.close()
 
 
+async def test_settings_form_does_not_reimpose_default_caps(tmp_path) -> None:
+    """ADR-016: an untouched settings save must not add a cap back.
+
+    Blank Max cost / Max instruction tokens means uncapped. The form renders
+    empty inputs, maps a blank field to null, and canonicalises null/undefined
+    against what GET /api/config returned so an untouched save omits both keys.
+    """
+    gw, router, base = await _start(tmp_path, local=FakeLocal(["x"]))
+    try:
+        async with httpx.AsyncClient() as client:
+            js = (await client.get(f"{base}/dashboard/app.js")).text
+        for stale in ("maxOutputTokens: 800", "?? 800", "?? 0.1"):
+            assert stale not in js
+        assert 'teacher: { targets: [], maxAsksPerTask: 2, maxOutputTokens: null, autoAsk: "off" }' in js
+        assert (
+            'setInput("set-delegation-cost", delegation.defaults?.maxCost ?? "", "number", "uncapped")' in js
+        )
+        assert 'setInput("set-teacher-tokens", teacher.maxOutputTokens ?? "", "number", "uncapped")' in js
+        assert 'function setNullableNum(id)' in js
+        assert 'function setNullableInt(id)' in js
+        assert js.count('if (raw === "") return null;') >= 2
+        assert 'maxCost: setNullableNum("set-delegation-cost")' in js
+        assert 'maxOutputTokens: setNullableInt("set-teacher-tokens")' in js
+        assert "maxCost: d?.maxCost ?? null" in js
+        assert "maxOutputTokens: teacherCurrent.maxOutputTokens ?? null" in js
+    finally:
+        await gw.close()
+
+
 class _ProbingLocal(FakeLocal):
     def __init__(self) -> None:
         super().__init__(["x"])
@@ -724,6 +753,24 @@ async def test_bare_root_lands_on_the_dashboard(tmp_path) -> None:
             # the redirect changes nothing about the gate itself
             assert (await client.get(f"{base}/api/status")).status_code == 401
             assert (await client.get(f"{base}/dashboard")).status_code == 200
+    finally:
+        await gw.close()
+
+
+async def test_dashboard_runtime_acquire_keeps_an_open_dropdown_stable(tmp_path) -> None:
+    gw, router, base = await _start(tmp_path, local=FakeLocal(["x"]))
+    try:
+        async with httpx.AsyncClient() as client:
+            html = (await client.get(f"{base}/dashboard")).text
+            js = (await client.get(f"{base}/dashboard/app.js")).text
+        assert 'id="runtime-accelerator"' in html
+        assert 'id="runtime-acquire"' in html
+        assert 'id="runtime-accelerators"' in html
+        # Options are rebuilt only when the detected accelerator list changes,
+        # preserving the selected value and focus across snapshot polls.
+        assert "sel.dataset.choices" in js
+        assert "choices.join(\",\")" in js
+        assert "if (focused) sel.focus();" in js
     finally:
         await gw.close()
 

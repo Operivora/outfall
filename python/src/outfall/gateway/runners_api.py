@@ -20,9 +20,54 @@ from fastapi.responses import JSONResponse
 
 from outfall.core.runners.llamacpp import validate_download_url
 from outfall.core.runners.manager import RunnerManager
-from outfall.gateway.util import oai_error
+from outfall.gateway.util import oai_error, remember_worker_plan, worker_plan_fields
 
 MAX_UPLOAD_BYTES = 40 * 1024 * 1024 * 1024  # 40 GB
+
+#: Fallback copy of the ADR-014 accelerator allowlist, used only if
+#: `llama_release` is older than the `SUPPORTED_ACCELERATORS` export.
+_ACCELERATORS_FALLBACK: tuple[str, ...] = (
+    "cuda",
+    "cuda-13",
+    "cuda-13.5",
+    "cuda-12",
+    "cuda-12.8",
+    "cuda-12.4",
+    "sycl",
+    "sycl-fp16",
+    "sycl-fp32",
+    "openvino",
+    "rocm",
+    "hip",
+    "rocm-10.0",
+    "opencl",
+    "adreno",
+    "opencl-adreno",
+    "snapdragon",
+    "vulkan",
+    "metal",
+    "cpu",
+)
+
+
+def _supported_accelerators() -> tuple[str, ...]:
+    """Accelerator names `POST /api/runtime/acquire` accepts.
+
+    Mirrors the CLI: `llama_release.SUPPORTED_ACCELERATORS` is authoritative
+    when exported, with a fallback only for an older module.
+    """
+    from outfall.core.runners import llama_release
+
+    raw = getattr(llama_release, "SUPPORTED_ACCELERATORS", None)
+    names: list[str] = []
+    if isinstance(raw, (tuple, list)):
+        for name in raw:
+            text = str(name).strip().lower()
+            if text and text not in names:
+                names.append(text)
+    elif isinstance(raw, (set, frozenset)):
+        names = sorted({str(name).strip().lower() for name in raw if str(name).strip()})
+    return tuple(names) if names else _ACCELERATORS_FALLBACK
 
 
 def _rm(gw: Any) -> RunnerManager:
@@ -32,6 +77,10 @@ def _rm(gw: Any) -> RunnerManager:
 async def handle_runners_snapshot(gw: Any) -> Any:
     snap = await _rm(gw).snapshot_async()
     snap["readOnly"] = bool(gw.read_only)
+    worker = snap.get("worker")
+    if isinstance(worker, dict):
+        for key, value in worker_plan_fields(getattr(gw, "router", None)).items():
+            worker.setdefault(key, value)
     return JSONResponse(snap)
 
 
@@ -347,7 +396,30 @@ async def handle_runner_launch(gw: Any, request: Request) -> Any:
     if runner is not None and not isinstance(runner, str):
         return JSONResponse(oai_error(400, "runner must be a string"), status_code=400)
     n_ctx = body.get("nCtx")
+    if "nCtx" in body and (
+        isinstance(n_ctx, bool) or not isinstance(n_ctx, int) or n_ctx < 1
+    ):
+        return JSONResponse(
+            oai_error(400, "nCtx must be a positive integer", param="nCtx"), status_code=400
+        )
     n_gpu = body.get("nGpuLayers")
+    if "nGpuLayers" in body and (
+        isinstance(n_gpu, bool) or not isinstance(n_gpu, int) or n_gpu < -1
+    ):
+        return JSONResponse(
+            oai_error(
+                400,
+                "nGpuLayers must be -1 (auto) or a non-negative integer",
+                param="nGpuLayers",
+            ),
+            status_code=400,
+        )
+    gpu_explicit = body.get("gpuLayersExplicit")
+    if "gpuLayersExplicit" in body and not isinstance(gpu_explicit, bool):
+        return JSONResponse(
+            oai_error(400, "gpuLayersExplicit must be a boolean", param="gpuLayersExplicit"),
+            status_code=400,
+        )
     tool_parser = body.get("toolParser")
     if tool_parser is not None and not isinstance(tool_parser, str):
         return JSONResponse(oai_error(400, "toolParser must be a string"), status_code=400)
@@ -366,13 +438,24 @@ async def handle_runner_launch(gw: Any, request: Request) -> Any:
         extra["kv_dtype"] = kv_dtype
     if tensor_parallel is not None:
         extra["tensor_parallel"] = tensor_parallel
+    # A caller that supplies `nGpuLayers` (including 0) chose that value
+    # explicitly unless it also sends `gpuLayersExplicit`; an omitted pair
+    # declares no legacy-zero choice. The dashboard sends the marker separately
+    # for a loaded legacy `0` it did not touch.
+    if gpu_explicit is not None:
+        extra["gpu_layers_explicit"] = gpu_explicit
+    elif n_gpu is not None:
+        extra["gpu_layers_explicit"] = True
+    else:
+        extra["gpu_layers_explicit"] = False
     out = await _rm(gw).launch(
         model.strip(),
         runner if isinstance(runner, str) else None,
-        int(n_ctx) if isinstance(n_ctx, int) else None,
-        int(n_gpu) if isinstance(n_gpu, int) else None,
+        n_ctx,
+        n_gpu,
         **extra,
     )
+    remember_worker_plan(getattr(gw, "router", None), out)
     status = 200 if out.get("ok") else 400
     return JSONResponse(out, status_code=status)
 
@@ -422,11 +505,17 @@ async def handle_runtime_acquire(gw: Any, request: Request) -> Any:
         )
 
     accelerator = body.get("accelerator")
+    allowed_accelerators = _supported_accelerators()
     if accelerator is not None and (
-        not isinstance(accelerator, str) or accelerator not in ("cuda", "vulkan", "metal", "cpu")
+        not isinstance(accelerator, str)
+        or accelerator.strip().lower() not in allowed_accelerators
     ):
         return JSONResponse(
-            oai_error(400, "accelerator must be one of cuda, vulkan, metal, cpu"),
+            oai_error(
+                400,
+                f"accelerator must be one of {', '.join(allowed_accelerators)}",
+                param="accelerator",
+            ),
             status_code=400,
         )
     build = body.get("build")
@@ -436,7 +525,10 @@ async def handle_runtime_acquire(gw: Any, request: Request) -> Any:
     if download is not None and not isinstance(download, bool):
         return JSONResponse(oai_error(400, "download must be a boolean"), status_code=400)
 
-    out = await _rm(gw).acquire_runtime(body)
+    params = dict(body)
+    if isinstance(accelerator, str):
+        params["accelerator"] = accelerator.strip().lower()
+    out = await _rm(gw).acquire_runtime(params)
     return JSONResponse(out, status_code=200 if out.get("ok") else 400)
 
 

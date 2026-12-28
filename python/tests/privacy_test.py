@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 
 import pytest
 
@@ -272,6 +273,141 @@ async def test_legacy_rewrite_mode_behaves_as_redact() -> None:
     res = await s.sanitize([{"role": "user", "content": "my email is alice@corp.com"}], _req())
     assert res.outcome == "generalised"
     assert "alice@corp.com" not in res.messages[0]["content"]
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "gsk_" + "Abc123" * 8,
+        "csk-" + "Abc123" * 8,
+        "xai-" + "Abc123" * 8,
+        "pplx-" + "Abc123" * 8,
+        "nvapi-" + "Abc123" * 8,
+        "fw_" + "Abc123" * 8,
+        "jina_" + "Abc123" * 8,
+        "r8_" + "Abc123" * 8,
+        # Synthetic keys containing underscores/hyphens with a key-like
+        # (mixed-case/alphanumeric) body must still be caught.
+        "gsk_AbC123_xYz789_qWe456",
+        "fw_AbC123_xYz789_qWe456",
+        "jina_AbC123_xYz789_qWe456",
+        "r8_AbC123_xYz789_qWe456",
+        "csk-AbC123_xYz789_qWe456",
+        "xai-AbC123_xYz789_qWe456_RtY789",
+    ],
+)
+def test_provider_key_prefix_shapes_are_detected_as_api_keys(key: str) -> None:
+    labels = {h.label for h in detect_critical_info(f"provider said {key} is invalid")}
+    assert "api-key" in labels
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Use the xai-model-name-with-version field.",
+        "Call the fw_handler for the request.",
+        "Set jina_embed to on.",
+        # QA round 3 live false positives: hyphenated model names and
+        # lowercase identifiers are not credentials.
+        "Use the xai-model-name-with-version-2 field.",
+        "the model is xai-grok-4-fast-reasoning-0709 now",
+        "use pplx-sonar-reasoning-pro-online for that",
+        "set csk-provider-configuration-parser in config",
+        "gsk_test_provider_identifier_with_words",
+        "fw_handler_for_document_parser",
+        "jina_embedding_model_identifier_v2",
+        "r8_model_identifier_for_layout",
+    ],
+)
+def test_provider_key_prefix_shapes_do_not_eat_ordinary_words(text: str) -> None:
+    assert detect_critical_info(text) == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "use xai-Grok-4-Fast-Reasoning-0709 for that",
+        "use pplx-Sonar-Reasoning-Pro-Online for that",
+        "set csk-ProviderConfigurationParser in config",
+        "gsk_TestProviderIdentifierWithWords",
+        "fw_HandlerForDocumentParser",
+        "jina_EmbeddingModelIdentifierV2",
+    ],
+)
+def test_mixed_case_branded_identifiers_are_not_api_keys(text: str) -> None:
+    """P2-B: mixed-case model names and identifiers are not credentials."""
+    assert detect_critical_info(text) == []
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "xai-Grok4-Fast-Reasoning-0709",
+        "jina_EmbeddingModelIdentifierV2AbCd1234",
+        "csk-Provider2ConfigurationParserAbC",
+        "pplx-Sonar2-Reasoning-Pro-Online",
+        "gsk_TestProviderIdentifierWithWords_AbC123_xYz789",
+    ],
+)
+def test_mixed_case_key_like_near_misses_stay_detected(key: str) -> None:
+    """Rejecting word-like chains must not hide real key-shaped bodies."""
+    labels = {h.label for h in detect_critical_info(f"provider said {key} is invalid")}
+    assert "api-key" in labels
+
+
+@pytest.mark.parametrize(
+    ("name", "make"),
+    [
+        ("pplx word-chain body", lambda n: "pplx-" + "aa-" * n),
+        ("gsk mixed-case body", lambda n: "gsk_" + "Ab-Cd_" * n),
+    ],
+)
+def test_key_word_chain_and_email_scan_are_linear_on_adversarial_input(
+    name: str, make
+) -> None:  # noqa: ANN001
+    """20k and 50k adversarial runs must stay linear, not quadratic.
+
+    The email regex backtracked over the whole 60k/150k token without `@`
+    (1.4s at N=20_000), and the old regex word-chain lookahead rescanned per
+    repeated prefix. Both scanners now make one pass per run: 2.5x input must
+    stay well under a quadratic 6.25x and finish fast.
+    """
+    detect_critical_info("warmup sk-abcdefghijklmnop123")
+    small = make(20_000)
+    large = make(50_000)
+
+    started = time.perf_counter()
+    small_hits = detect_critical_info(small)
+    t_small = time.perf_counter() - started
+
+    started = time.perf_counter()
+    large_hits = detect_critical_info(large)
+    t_large = time.perf_counter() - started
+
+    assert "api-key" in {h.label for h in small_hits}, name
+    assert "api-key" in {h.label for h in large_hits}, name
+    assert t_large < 3.0, f"{name}: {t_large:.3f}s for 50k is too slow"
+    assert t_large < t_small * 5.0 + 0.05, (
+        f"{name}: growth from 20k ({t_small:.3f}s) to 50k ({t_large:.3f}s) "
+        "looks super-linear"
+    )
+
+
+async def test_mixed_case_branded_identifiers_are_not_redacted_as_api_keys() -> None:
+    """The sanitizer must not turn a model name into a key placeholder."""
+    s = PrivacySanitizer(PrivacyConfig(enabled=True, mode="redact", block_on_critical=True), None)
+    for text in (
+        "use xai-Grok-4-Fast-Reasoning-0709 for that",
+        "use pplx-Sonar-Reasoning-Pro-Online for that",
+        "set csk-ProviderConfigurationParser in config",
+        "gsk_TestProviderIdentifierWithWords",
+        "fw_HandlerForDocumentParser",
+        "jina_EmbeddingModelIdentifierV2",
+    ):
+        res = await s.sanitize([{"role": "user", "content": text}], _req())
+        content = res.messages[0]["content"] or ""
+        assert "[REDACTED:api-key]" not in content, text
+        assert res.outcome != "redacted", text
 
 
 async def test_redacts_directly_in_redact_mode() -> None:

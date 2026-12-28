@@ -22,6 +22,8 @@ from typing import Any
 
 import httpx
 
+from outfall.providers.health import redact_error_text, register_secret
+
 DISCOVERY_TIMEOUT = 15.0
 ANTHROPIC_BASE = "https://api.anthropic.com/v1"
 API_VERSION = "2023-06-01"
@@ -77,13 +79,15 @@ def _ids_from_payload(payload: Any) -> list[str]:
 
 
 def _http_error(status: int, url: str, text: str) -> DiscoveryError:
-    snippet = " ".join((text or "").split())[:120]
     if status in (401, 403):
         return DiscoveryError(f"the provider rejected this key (HTTP {status})")
     if status == 404:
         return DiscoveryError(f"no /models endpoint at {url} — check the base URL")
     if status == 429:
         return DiscoveryError("the provider is rate-limiting this key (HTTP 429) — try again shortly")
+    # Any other status may echo a credential in its body; route the bounded
+    # snippet through the same scrubber the request path uses.
+    snippet = redact_error_text(text or "", limit=120)
     return DiscoveryError(f"HTTP {status} from {url}" + (f": {snippet}" if snippet else ""))
 
 
@@ -99,11 +103,14 @@ async def list_models(
         raise DiscoveryError(f"unknown provider type '{kind}'")
     if not api_key or not api_key.strip():
         raise DiscoveryError("enter an API key first")
+    key = api_key.strip()
+    # Remember this key too: a non-2xx body may echo an arbitrary-shaped key.
+    register_secret(key)
     base = _normalise_base(base_url, kind)
     headers = (
-        {"x-api-key": api_key.strip(), "anthropic-version": API_VERSION}
+        {"x-api-key": key, "anthropic-version": API_VERSION}
         if kind == "anthropic"
-        else {"Authorization": f"Bearer {api_key.strip()}"}
+        else {"Authorization": f"Bearer {key}"}
     )
     found: list[str] = []
     try:

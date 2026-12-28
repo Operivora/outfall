@@ -23,6 +23,7 @@ from outfall.contracts import (
     TeacherConfig,
     WorkerConfig,
 )
+from outfall.contracts.types import DEFAULT_WORKER_BASE_URL
 
 from .secure_io import write_private
 
@@ -58,7 +59,7 @@ def _defaults() -> dict:
         "providers": [],
         "delegation": {
             "targets": [],
-            "defaults": {"maxCost": 0.1, "maxIterations": 3, "timeoutSec": 120},
+            "defaults": {"maxIterations": 3, "timeoutSec": 120},
         },
         # "redact", not the legacy "rewrite". The default used to say rewrite, so
         # every fresh install advertised a mode that does not exist and reported
@@ -74,9 +75,19 @@ def _defaults() -> dict:
         },
         "legacyDelegation": False,
         "style": {"worker": "none", "remote": "none"},
-        "requestLog": {"enabled": False},
+        "requestLog": {"enabled": True},
         "teacher": None,
-        "knowledge": {"dir": "~/.outfall/knowledge", "topK": 3, "maxNotes": 500, "stalenessDays": 30},
+        "knowledge": {
+            "enabled": True,
+            "dir": "~/.outfall/knowledge",
+            "topK": 3,
+            "maxNotes": 500,
+            "stalenessDays": 30,
+            "share": 0.10,
+            "maxEntries": 8,
+            "autoPromote": False,
+            "capture": True,
+        },
     }
 
 
@@ -87,6 +98,74 @@ def _deep_merge(base: dict, override: dict) -> dict:
             out[key] = _deep_merge(out[key], value)
         else:
             out[key] = value
+    return out
+
+
+def _warn(source: str, message: str) -> None:
+    print(f"[outfall] config: {source}: {message}", file=sys.stderr)
+
+
+def _normalize_aliases(raw: dict, source: str) -> dict:
+    """Move known misplaced/legacy keys to their canonical place, with a warning.
+
+    Evidence configs historically put `crossingLogPath` under `delegation`,
+    top-level `decisions` instead of `decisionLog`, and `knowledge.path` instead
+    of `knowledge.dir`. Silently ignoring those keys leaves the user thinking a
+    setting applied (crossings landed in the default path instead of the one
+    configured). The canonical key wins when both are present.
+    """
+    out = dict(raw)
+
+    delegation = out.get("delegation")
+    if isinstance(delegation, dict) and "crossingLogPath" in delegation:
+        moved_delegation = dict(delegation)
+        value = moved_delegation.pop("crossingLogPath")
+        out["delegation"] = moved_delegation
+        privacy_raw = out.get("privacy")
+        privacy: dict | None
+        if privacy_raw is None:
+            privacy = {}
+        elif isinstance(privacy_raw, dict):
+            privacy = dict(privacy_raw)
+        else:
+            # Leave an invalid privacy section for schema validation to report.
+            _warn(source, "delegation.crossingLogPath is ignored; privacy is not an object")
+            privacy = None
+        if privacy is not None:
+            if "crossingLogPath" in privacy:
+                _warn(
+                    source,
+                    "delegation.crossingLogPath is ignored; "
+                    "privacy.crossingLogPath is already set",
+                )
+            else:
+                privacy["crossingLogPath"] = value
+                _warn(
+                    source,
+                    "delegation.crossingLogPath is not a delegation setting; "
+                    "using it as privacy.crossingLogPath",
+                )
+                out["privacy"] = privacy
+
+    if "decisions" in out:
+        value = out.pop("decisions")
+        if "decisionLog" in out:
+            _warn(source, "top-level decisions is ignored; decisionLog is already set")
+        else:
+            out["decisionLog"] = value
+            _warn(source, "top-level decisions is not a config key; using it as decisionLog")
+
+    knowledge = out.get("knowledge")
+    if isinstance(knowledge, dict) and "path" in knowledge:
+        moved_knowledge = dict(knowledge)
+        value = moved_knowledge.pop("path")
+        out["knowledge"] = moved_knowledge
+        if "dir" in moved_knowledge:
+            _warn(source, "knowledge.path is ignored; knowledge.dir is already set")
+        else:
+            moved_knowledge["dir"] = value
+            _warn(source, "knowledge.path is not a knowledge setting; using it as knowledge.dir")
+
     return out
 
 
@@ -248,6 +327,49 @@ class ConfigManager:
         """
         write_private(self._path, self._cfg.model_dump_json(by_alias=True, indent=2))
 
+    async def persist_local_selection(self, selection: dict[str, object]) -> None:
+        """Write the chosen worker model without the endpoint a launch bound.
+
+        A runner launch picks a free port and points the live router at it. That
+        port belongs to this process only; saving the whole in-memory config
+        would write a URL that is dead after a restart (the F10 finding). Merge
+        only the model-selection fields into the config file and keep the
+        file's existing `local.baseUrl` (or the documented placeholder for a
+        completion host that must name one), so the next `outfall serve
+        --launch` starts the selected model at a fresh port.
+
+        `selection` uses the config's camelCase wire names (`provider`,
+        `modelPath`, `nCtx`, `nGpuLayers`, optionally `apiKey: None` to clear a
+        key the new local host does not use). A secret value is never invented
+        or logged here.
+        """
+        data = self.as_dict()
+        raw_local: dict[str, object] = {}
+        try:
+            raw = json.loads(Path(self._path).read_text(encoding="utf-8-sig"))
+            if isinstance(raw, dict) and isinstance(raw.get("local"), dict):
+                raw_local = dict(raw["local"])
+        except (OSError, json.JSONDecodeError):
+            raw_local = {}
+        local: dict[str, object] = {}
+        live = data.get("local")
+        if isinstance(live, dict):
+            local = {str(key): value for key, value in live.items()}
+        local.update(selection)
+        existing_base = raw_local.get("baseUrl")
+        if isinstance(existing_base, str) and existing_base:
+            local["baseUrl"] = existing_base
+        elif local.get("provider") == "completions":
+            # The completion host validator requires a URL; this is the
+            # documented placeholder the next launch overwrites, not the
+            # transient port this process happened to bind.
+            local["baseUrl"] = DEFAULT_WORKER_BASE_URL
+        else:
+            local.pop("baseUrl", None)
+        data["local"] = local
+        cfg = RouterConfig.model_validate(data)
+        write_private(self._path, cfg.model_dump_json(by_alias=True, indent=2))
+
     @staticmethod
     async def load(custom_path: str | None = None) -> ConfigManager:
         """Load the first readable config, but never paper over a broken one.
@@ -262,12 +384,16 @@ class ConfigManager:
             if not path.exists():
                 continue
             try:
-                raw = json.loads(path.read_text(encoding="utf-8"))
+                # `utf-8-sig` accepts a BOM Windows editors (PowerShell 5
+                # `Set-Content -Encoding UTF8`, Notepad) put in front of the
+                # JSON; plain `utf-8` rejects the whole file as unreadable.
+                raw = json.loads(path.read_text(encoding="utf-8-sig"))
             except (OSError, json.JSONDecodeError) as err:
                 print(f"Config unreadable at {p}: {err}", file=sys.stderr)
                 continue
             if not isinstance(raw, dict):
                 raise ConfigError(f"{p}: config root must be a JSON object")
+            raw = _normalize_aliases(raw, str(path))
             try:
                 cfg = RouterConfig.model_validate(_deep_merge(_defaults(), raw))
             except ValidationError as err:

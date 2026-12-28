@@ -20,6 +20,7 @@ from outfall.contracts import ProviderConfig, ProviderPricing
 from outfall.gateway.util import oai_error
 from outfall.providers.catalog import CATALOG, TypeKind, catalog_dicts, spec_for
 from outfall.providers.discovery import DiscoveryError, list_models
+from outfall.providers.health import redact_error_text, register_secret
 from outfall.providers.registry import build_provider
 from outfall.providers.remote.base import ProviderCallOptions
 
@@ -302,7 +303,7 @@ async def handle_providers_models(gw: Any, request: Request) -> Any:
     try:
         models = await list_models(kind, base_url, api_key)
     except DiscoveryError as err:
-        return JSONResponse({"ok": False, "error": str(err)})
+        return JSONResponse({"ok": False, "error": redact_error_text(str(err), limit=300)})
     return JSONResponse({"ok": True, "models": models, "count": len(models)})
 
 
@@ -323,6 +324,7 @@ async def handle_providers_test(gw: Any, request: Request) -> Any:
     if not model:
         return JSONResponse(oai_error(400, "no model to test — pick one on the add-key form"), status_code=400)
 
+    register_secret(cfg.api_key)
     provider = build_provider(cfg, cfg.api_key)
     try:
         result = await asyncio.wait_for(
@@ -335,7 +337,9 @@ async def handle_providers_test(gw: Any, request: Request) -> Any:
             status_code=200,
         )
     except Exception as err:
-        detail = str(err).splitlines()[0] if str(err) else "unknown error"
+        # Provider errors can echo the credential back. Scrub the configured
+        # key and any detector-shaped secret before it reaches the dashboard.
+        detail = redact_error_text(str(err), limit=300) or "unknown error"
         return JSONResponse({"ok": False, "error": f"{type(err).__name__}: {detail}"}, status_code=200)
     finally:
         closer = getattr(provider, "aclose", None)

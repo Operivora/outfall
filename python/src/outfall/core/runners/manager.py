@@ -9,8 +9,11 @@ host); a GGUF pick goes to llama.cpp and the hardware probe decides the flags
 
 from __future__ import annotations
 
+import asyncio
+import inspect
 import json
 import os
+import sys
 from collections.abc import Callable
 from typing import Any
 
@@ -19,18 +22,110 @@ import httpx
 from outfall.core.router import Outfall
 from outfall.core.runners import llama_release
 from outfall.core.runners.codespace import DEFAULT_N_CTX, CodespaceRunner, strip_markers
+from outfall.core.runners.context_plan import normalize_backend, plan_llama_context
 from outfall.core.runners.engines import ENGINE_RANK, ENGINE_TARGET
-from outfall.core.runners.hardware import default_n_ctx, default_n_gpu_layers, probe_async
-from outfall.core.runners.llamacpp import LlamaCppRunner
+from outfall.core.runners.hardware import (
+    HardwareProbe,
+    default_cpu_threads,
+    default_n_ctx,
+    default_n_gpu_layers,
+    probe_async,
+)
+from outfall.core.runners.llamacpp import (
+    LlamaCppRunner,
+    device_use_from_props,
+    parse_device_use,
+)
 from outfall.core.runners.unsloth import UnslothRunner
 from outfall.core.runners.vllm import DEFAULT_TOOL_PARSER, VllmRunner, launch_arg_error
 from outfall.core.secure_io import write_private
 
 DEFAULT_MODELS_DIR = "~/.outfall/models"
 
+#: Recorded in the launch result when a persisted legacy CPU pin is upgraded.
+LEGACY_ZERO_NOTE = (
+    "nGpuLayers 0 upgraded to auto on a GPU host; "
+    "set gpuLayersExplicit: true for CPU-only"
+)
+
+
+def _gpu_layers_explicit(local: Any) -> bool:
+    """The persisted `local.gpuLayersExplicit` marker (False when absent)."""
+    if local is None:
+        return False
+    value = getattr(local, "gpu_layers_explicit", None)
+    if value is None:
+        value = getattr(local, "gpuLayersExplicit", None)
+    return bool(value)
+
 
 def _fmt_gb(size_bytes: int) -> str:
     return f"{size_bytes / (1024**3):.1f} GB" if size_bytes else ""
+
+
+#: Accelerator backends `llama_release.probe_accelerator` can judge from
+#: `--list-devices`. A backend not in this set leaves device use unknown (None).
+_PROVABLE_BACKENDS = frozenset(
+    {"cuda", "vulkan", "metal", "rocm", "sycl", "openvino", "opencl", "snapdragon"}
+)
+
+
+def _hardware_launch_fields(hw: Any) -> dict[str, Any]:
+    """Vendor/driver/CUDA-major/accelerators for launch results and snapshots.
+
+    Read with `getattr` so a probe double (or a pre-ADR-014 `HardwareProbe`)
+    still launches and snapshots instead of raising AttributeError.
+    """
+    if hw is None:
+        return {"gpuVendor": None, "gpuDriver": None, "cudaMajor": 0, "accelerators": []}
+    vendor = getattr(hw, "gpu_vendor", None)
+    driver = getattr(hw, "gpu_driver", None)
+    try:
+        cuda_major = int(getattr(hw, "cuda_major", 0) or 0)
+    except (TypeError, ValueError):
+        cuda_major = 0
+    if cuda_major < 0:
+        cuda_major = 0
+    raw_accelerators = getattr(hw, "accelerators", None)
+    accelerators = (
+        [str(item) for item in raw_accelerators]
+        if isinstance(raw_accelerators, (list, tuple))
+        else []
+    )
+    return {
+        "gpuVendor": vendor if isinstance(vendor, str) and vendor else None,
+        "gpuDriver": driver if isinstance(driver, str) and driver else None,
+        "cudaMajor": cuda_major,
+        "accelerators": accelerators,
+    }
+
+
+def _detect_target_kwargs(hw: Any) -> dict[str, Any]:
+    """Arguments for `llama_release.detect_target`, with the ADR-014 fields.
+
+    `gpu_vendor`/`cuda_major` are forwarded only when `detect_target` accepts
+    them (LL-2's signature, or a `**kwargs` double), so this module keeps
+    working against the older signature.
+    """
+    kwargs: dict[str, Any] = {
+        "gpu": bool(getattr(hw, "gpu", False)),
+        "gpu_name": getattr(hw, "gpu_name", None),
+        "gpu_backend": getattr(hw, "gpu_backend", None),
+    }
+    try:
+        params = inspect.signature(llama_release.detect_target).parameters
+    except (TypeError, ValueError):
+        return kwargs
+    has_var_kw = any(param.kind is inspect.Parameter.VAR_KEYWORD for param in params.values())
+    extras = {
+        "gpu_vendor": getattr(hw, "gpu_vendor", None),
+        "cuda_major": getattr(hw, "cuda_major", 0),
+        "compute_cap": getattr(hw, "compute_cap", None),
+    }
+    for key, value in extras.items():
+        if key in params or has_var_kw:
+            kwargs[key] = value
+    return kwargs
 
 
 class RunnerManager:
@@ -61,6 +156,9 @@ class RunnerManager:
         self.tasks: dict[str, dict] = {}
         self._load_tasks()
         self._probe_client: httpx.AsyncClient | None = None
+        #: The applied launch plan from the last successful launch (or launch
+        #: result) so the snapshot can surface nCtx/layers/KV/FA/note/warning.
+        self._last_launch: dict[str, Any] = {}
 
     def _load_tasks(self) -> None:
         """Restore the ledger; mark anything still open as interrupted.
@@ -228,11 +326,21 @@ class RunnerManager:
             status = "error"
         else:
             status = "loaded"
+        last = self._last_launch or {}
+        hw_fields = _hardware_launch_fields(hw)
         worker = {
             "provider": local.provider,
             "modelPath": local.model_path,
             "nCtx": local.n_ctx,
             "nGpuLayers": local.n_gpu_layers,
+            "kvCacheType": last.get("kvCacheType"),
+            "flashAttention": last.get("flashAttention"),
+            "backend": last.get("backend")
+            or ("cpu" if not getattr(hw, "gpu", False) else getattr(hw, "gpu_backend", None)),
+            "gpuBackend": last.get("gpuBackend", getattr(hw, "gpu_backend", None)),
+            **hw_fields,
+            "note": last.get("note"),
+            "deviceWarning": last.get("deviceWarning"),
             "baseUrl": local.base_url,
             "activeModel": self.router.local.model_id if self.router.local else None,
             "status": status,
@@ -283,7 +391,49 @@ class RunnerManager:
                 return "vllm"
         return "llama.cpp"
 
-    async def _launch_llamacpp(self, model: str, n_ctx: int, n_gpu_layers: int) -> dict:
+    async def _persist_selection(self, local_patch: dict[str, Any]) -> bool:
+        """Save a launch's model selection, never its ephemeral base URL.
+
+        `patch["local"]` drives the live router (including the port this launch
+        bound, which is gone after a restart). Only the fields that choose which
+        worker runs are written to the config file, so `serve --launch` on the
+        next start raises the same model. Best-effort like the task ledger: the
+        live swap already succeeded and a write failure must not hide it.
+        """
+        config = getattr(self.router, "config", None)
+        persist = getattr(config, "persist_local_selection", None)
+        if persist is None:
+            return False
+        selection = {
+            key: local_patch[key]
+            for key in (
+                "provider",
+                "modelPath",
+                "nCtx",
+                "nGpuLayers",
+                "apiKey",
+                "gpuLayersExplicit",
+            )
+            if key in local_patch
+        }
+        try:
+            await persist(selection)
+            return True
+        except Exception as err:  # noqa: BLE001 — reported, never breaks the swap
+            print(f"[outfall] could not save the worker selection: {err}", file=sys.stderr)
+            return False
+
+    async def _launch_llamacpp(
+        self,
+        model: str,
+        n_ctx: int,
+        n_gpu_layers: int,
+        *,
+        hw: HardwareProbe | None = None,
+        kv_dtype: str | None = None,
+        extra_notes: list[str] | None = None,
+        explicit_cpu: bool = False,
+    ) -> dict:
         m = self.llamacpp.find_model(model)
         if m is None:
             return {"ok": False, "error": f"model '{model}' not found in {self.llamacpp.models_dir}"}
@@ -295,8 +445,49 @@ class RunnerManager:
                     "OUTFALL_LLAMACPP_BIN, or run `outfall init` to fetch the pinned build"
                 ),
             }
+        # Plan the launch against measured GPU memory before spawning: a
+        # 24576-ctx default with f16 KV can OOM on an 8 GB card (handoff
+        # 2026-12-22: Granite-4.2-8B fits at 24576 only with q8_0 KV + FA;
+        # 32768 exceeds free VRAM). Free VRAM is used when known; CPU-only /
+        # unknown memory keep the request. The backend decides the KV/FA
+        # default: a CPU-only host is planned as "cpu" (no GPU KV/FA flags),
+        # a GPU host passes its detected backend through `normalize_backend`.
+        gpu = bool(hw.gpu) if hw is not None else False
+        raw_backend = hw.gpu_backend if hw is not None else None
+        if not gpu:
+            plan_backend: str | None = "cpu"
+        else:
+            plan_backend = normalize_backend(raw_backend) or raw_backend
+        try:
+            # Reading GGUF metadata and planning is synchronous file/CPU work;
+            # run it off the event loop so /api/runner/launch and live chat
+            # streams are not blocked while a multi-GB header is read.
+            plan = await asyncio.to_thread(
+                plan_llama_context,
+                str(m.get("path", "")),
+                n_ctx,
+                n_gpu_layers,
+                gpu=gpu,
+                gpu_memory_gb=float(hw.gpu_memory_gb) if hw is not None else 0.0,
+                gpu_free_memory_gb=float(hw.gpu_free_memory_gb) if hw is not None else 0.0,
+                backend=plan_backend,
+                kv_cache_type=kv_dtype,
+                model_size_bytes=int(m.get("sizeBytes") or 0) or None,
+            )
+        except (ValueError, OverflowError) as err:
+            return {"ok": False, "error": str(err)}
         port = self.llamacpp.free_port()
-        started = await self.llamacpp.start(str(m.get("path", "")), port=port, n_ctx=n_ctx, n_gpu_layers=n_gpu_layers)
+        threads = default_cpu_threads(hw) if hw is not None else None
+        started = await self.llamacpp.start(
+            str(m.get("path", "")),
+            port=port,
+            n_ctx=plan.n_ctx,
+            n_gpu_layers=plan.n_gpu_layers,
+            kv_cache_type=plan.kv_cache_type,
+            flash_attn=plan.flash_attn,
+            parallel=1,
+            cpu_threads=threads,
+        )
         if not started:
             # The runner knows why; "failed to start" is not something a user
             # can act on, and this path now includes a server that answered
@@ -313,19 +504,102 @@ class RunnerManager:
             "local": {
                 "provider": "completions",
                 "modelPath": str(m["id"]),
-                "nCtx": n_ctx,
-                "nGpuLayers": n_gpu_layers,
+                "nCtx": plan.n_ctx,
+                "nGpuLayers": plan.n_gpu_layers,
+                "gpuLayersExplicit": bool(explicit_cpu),
                 "baseUrl": base_url,
+                "apiKey": None,
             }
         }
         await self.router.apply_config(patch)
-        return {
+        # Persist whether CPU was an explicit choice so `serve --launch` (the
+        # persisted path) does not upgrade a deliberate CPU pin to auto. The
+        # live patch carries the same resolved marker.
+        persisted = await self._persist_selection(patch["local"])
+        notes = [*(extra_notes or [])]
+        if plan.note:
+            notes.append(plan.note)
+        device_warning = await self._device_warning(hw, plan, port)
+        result = {
             "ok": True,
             "runner": "llama.cpp",
             "worker": self.router.local.model_id if self.router.local else None,
             "endpoint": base_url,
+            "nCtx": plan.n_ctx,
+            "nGpuLayers": plan.n_gpu_layers,
+            "kvCacheType": plan.kv_cache_type,
+            "flashAttention": plan.flash_attn,
+            "backend": plan_backend,
+            "gpuBackend": raw_backend,
+            **_hardware_launch_fields(hw),
+            "gpuLayersExplicit": bool(explicit_cpu),
+            "note": "; ".join(notes) if notes else None,
+            "deviceWarning": device_warning,
+            "persisted": persisted,
             "error": None if self.router.local else "worker failed to load — see server logs",
         }
+        self._last_launch = dict(result)
+        return result
+
+    async def _gpu_in_use(self, port: int, hw: HardwareProbe) -> bool | None:
+        """Did the launched server actually use the GPU? True/False/None (unknown).
+
+        Evidence order: llama-server's own load log (the most direct proof),
+        then `/props`, then a bounded `--list-devices` check of a real binary.
+        """
+        tail_log = getattr(self.llamacpp, "tail_log", None)
+        if callable(tail_log):
+            try:
+                lines = tail_log(200)
+            except Exception:  # noqa: BLE001 - a failed probe is not a failed launch
+                lines = []
+            if isinstance(lines, list):
+                evidence = parse_device_use("\n".join(str(line) for line in lines))
+                if evidence is not None:
+                    return evidence
+        try:
+            async with httpx.AsyncClient(timeout=1.5) as client:
+                response = await client.get(f"http://127.0.0.1:{port}/props")
+            if response.status_code == 200:
+                evidence = device_use_from_props(response.json())
+                if evidence is not None:
+                    return evidence
+        except Exception:  # noqa: BLE001 - /props is optional evidence
+            pass
+        binary = getattr(self.llamacpp, "binary", None)
+        backend = normalize_backend(hw.gpu_backend or ("cuda" if hw.cuda_available else None))
+        if (
+            isinstance(binary, str)
+            and os.path.isfile(binary)
+            and backend in _PROVABLE_BACKENDS
+        ):
+            check = await llama_release.probe_accelerator(binary, backend, timeout=10.0)
+            if check.probed:
+                return check.ok
+        return None
+
+    async def _device_warning(
+        self, hw: HardwareProbe | None, plan: Any, port: int
+    ) -> str | None:
+        """Never a silent CPU launch on a GPU host without a warning and remedy."""
+        if hw is None or not hw.gpu:
+            return None
+        label = hw.gpu_name or hw.gpu_backend or "unknown GPU"
+        remedy = "run `outfall init` or POST /api/runtime/acquire to fetch the accelerated build"
+        if plan.n_gpu_layers == 0:
+            return (
+                f"GPU detected ({label}) but this launch is CPU-only (nGpuLayers=0). "
+                "Launch with nGpuLayers -1 (auto) for GPU offload, or if CPU-only is intended "
+                "set gpuLayersExplicit: true; to fetch an accelerated llama-server "
+                f"{remedy}."
+            )
+        evidence = await self._gpu_in_use(port, hw)
+        if evidence is False:
+            return (
+                f"GPU detected ({label}) but llama-server reports it is running on CPU — "
+                f"the runtime is likely a CPU-only build. {remedy}."
+            )
+        return None
 
     async def _launch_vllm(
         self,
@@ -386,13 +660,62 @@ class RunnerManager:
             }
         }
         await self.router.apply_config(patch)
-        return {
+        persisted = await self._persist_selection(patch["local"])
+        result = {
             "ok": True,
             "runner": "vllm",
             "worker": self.router.local.model_id if self.router.local else None,
             "endpoint": base_url,
+            "persisted": persisted,
             "error": None if self.router.local else "worker failed to load — see server logs",
         }
+        self._last_launch = dict(result)
+        return result
+
+    def _legacy_cpu_pin(
+        self,
+        hw: HardwareProbe,
+        model_id: str,
+        layers: int,
+        n_gpu_layers: int | None,
+        gpu_layers_explicit: bool | None,
+        *,
+        from_persisted: bool = False,
+    ) -> bool:
+        """Should a persisted legacy `nGpuLayers: 0` be upgraded to auto (-1)?
+
+        Rule (ADR-012 E):
+        - Only on a GPU host, only when the effective value is 0.
+        - `gpu_layers_explicit=True` always keeps 0 (explicit CPU choice);
+          `gpu_layers_explicit=False` explicitly declares the value legacy.
+        - With no explicit flag, a direct `launch(..., n_gpu_layers=0)` stays
+          explicit CPU. Only the persisted-selection path (`serve --launch`,
+          marked with `from_persisted=True`) upgrades a legacy 0 that matches a
+          config written without `gpuLayersExplicit: true`.
+        """
+        if not hw.gpu or layers != 0 or n_gpu_layers is None:
+            return False
+        if gpu_layers_explicit is True:
+            return False
+        if gpu_layers_explicit is False:
+            return True
+        if not from_persisted:
+            return False
+        local = getattr(getattr(self.router, "config", None), "local", None)
+        if local is None or _gpu_layers_explicit(local):
+            return False
+        try:
+            persisted_layers = int(getattr(local, "n_gpu_layers", -1))
+        except (TypeError, ValueError):
+            return False
+        if persisted_layers != 0:
+            return False
+        persisted_model = getattr(local, "model_path", None)
+        if not isinstance(persisted_model, str) or not persisted_model:
+            return False
+        return model_id == persisted_model or os.path.basename(model_id) == os.path.basename(
+            persisted_model
+        )
 
     async def launch(
         self,
@@ -404,6 +727,8 @@ class RunnerManager:
         tool_parser: str | None = None,
         kv_dtype: str | None = None,
         tensor_parallel: int | None = None,
+        gpu_layers_explicit: bool | None = None,
+        from_persisted: bool = False,
     ) -> dict:
         hw = await probe_async()
         runner = self._resolve_runner(model_id, runner_hint)
@@ -435,7 +760,26 @@ class RunnerManager:
                     "that file."
                 ),
             }
-        return await self._launch_llamacpp(model_id, ctx, layers)
+        extra_notes: list[str] = []
+        if self._legacy_cpu_pin(
+            hw,
+            model_id,
+            layers,
+            n_gpu_layers,
+            gpu_layers_explicit,
+            from_persisted=from_persisted,
+        ):
+            layers = -1
+            extra_notes.append(LEGACY_ZERO_NOTE)
+        return await self._launch_llamacpp(
+            model_id,
+            ctx,
+            layers,
+            hw=hw,
+            kv_dtype=kv_dtype,
+            extra_notes=extra_notes,
+            explicit_cpu=bool(hw.gpu) and layers == 0,
+        )
 
     async def acquire_runtime(
         self,
@@ -461,8 +805,8 @@ class RunnerManager:
             if on_progress is not None:
                 on_progress(pct, detail)
 
-        hw = await probe_async()
-        target = llama_release.detect_target(gpu=hw.gpu, gpu_name=hw.gpu_name)
+        hw = await probe_async(force=True)
+        target = llama_release.detect_target(**_detect_target_kwargs(hw))
         result = await llama_release.acquire(
             target,
             build=build,
@@ -478,6 +822,8 @@ class RunnerManager:
 
         out = result.to_dict()
         out["target"] = target.describe()
+        for field, value in _hardware_launch_fields(hw).items():
+            out.setdefault(field, value)
         return out
 
     async def stop(self) -> dict:
@@ -766,7 +1112,7 @@ class RunnerManager:
                 "provider": provider,
                 "modelPath": model.strip(),
                 "nCtx": n_ctx or default_n_ctx(hw),
-                "nGpuLayers": 0,
+                "nGpuLayers": default_n_gpu_layers(hw),
                 "baseUrl": base_url.strip().rstrip("/"),
                 "apiKey": api_key if isinstance(api_key, str) and api_key else None,
             }

@@ -23,7 +23,7 @@ pi / curl / dashboard
 git clone https://github.com/Operivora/outfall.git
 cd outfall/python
 uv sync
-uv run pytest -q          # 1014 passed
+uv run pytest -q          # 2,486 passed
 ```
 
 ## 2. The worker
@@ -86,7 +86,7 @@ replace the key:
       { "provider": "openrouter", "model": "nvidia/nemotron-3-ultra-550b-a55b:free" },
       { "provider": "openrouter", "model": "cohere/north-mini-code:free" }
     ],
-    "defaults": { "maxCost": 0.5, "maxIterations": 3, "timeoutSec": 180 },
+    "defaults": { "maxIterations": 3, "timeoutSec": 180 },
     "handback": true
   },
   "privacy": {

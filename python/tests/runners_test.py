@@ -1,7 +1,7 @@
 """Runner layer tests — hardware probe, the llama.cpp driver, smart-launch
 resolution, and the dashboard control-plane endpoints.
 
-The Ollama driver's tests are gone with the driver (`historical notes` §0.1).
+The Ollama driver's tests are gone with the driver (`docs/history/ROADMAP.md` §0.1).
 What is left of it here is deliberate: `_resolve_runner` still returns a retired
 hint verbatim so `launch` can say which host was asked for, and the two refusal
 tests pin that sentence.
@@ -21,7 +21,12 @@ import pytest
 from fastapi.testclient import TestClient
 
 from outfall.core.router import Outfall
-from outfall.core.runners.hardware import default_n_ctx, default_n_gpu_layers, probe
+from outfall.core.runners.hardware import (
+    HardwareProbe,
+    default_n_ctx,
+    default_n_gpu_layers,
+    probe,
+)
 from outfall.core.runners.llamacpp import LlamaCppRunner
 from outfall.core.runners.manager import RunnerManager
 from outfall.gateway.gateway import LlmGateway
@@ -39,9 +44,13 @@ def test_hardware_probe_gpu(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
     def fake_run(cmd, **kw):  # noqa: ANN001
+        sink = kw.get("stdout")
+        if hasattr(sink, "write"):
+            sink.write(b"NVIDIA GeForce RTX 4090, 24215\n")
+
         class R:
             returncode = 0
-            stdout = "NVIDIA GeForce RTX 4090, 24215\n"
+            stdout = ""
 
         return R()
 
@@ -54,9 +63,19 @@ def test_hardware_probe_gpu(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_hardware_probe_cpu(monkeypatch: pytest.MonkeyPatch) -> None:
+    from outfall.core.runners import hardware
+
     monkeypatch.setattr(shutil, "which", lambda name: None)
+    monkeypatch.setattr(hardware, "_path_exists", lambda path: False)
+    monkeypatch.setattr(hardware, "_sysfs_drm_devices", lambda: [])
+    monkeypatch.setattr(
+        hardware,
+        "_read_text",
+        lambda path: "model name\t: Test CPU\n" if path == "/proc/cpuinfo" else None,
+    )
     hw = probe()
     assert not hw.gpu
+    assert hw.gpu_backend is None
     assert default_n_gpu_layers(hw) == 0
     assert default_n_ctx(hw) == 4096
 
@@ -491,7 +510,7 @@ def test_the_ollama_only_endpoints_are_gone(tmp_path) -> None:  # noqa: ANN001
     A pull reaches the Ollama library; a daemon boot/stop/restart manages the
     Ollama process. With one worker host there is nothing behind either, and an
     endpoint that answers 400 forever is worse than one that is not there —
-    `historical notes` §0.1.
+    `docs/history/ROADMAP.md` §0.1.
     """
     gw = _gateway_with_stub(tmp_path)
     with TestClient(gw.app) as client:
@@ -548,7 +567,9 @@ def test_runners_read_only_blocked(tmp_path) -> None:  # noqa: ANN001
     asyncio.run(gw.router.stop())
 
 
-def test_llamacpp_launch_patches_a_completion_host(tmp_path) -> None:  # noqa: ANN001
+def test_llamacpp_launch_patches_a_completion_host(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:  # noqa: ANN001
     """The launch patch must name a *completion* host, not a chat endpoint.
 
     This path used to apply `provider: "openai"` — llama-server's chat endpoint,
@@ -558,6 +579,16 @@ def test_llamacpp_launch_patches_a_completion_host(tmp_path) -> None:  # noqa: A
     """
     import asyncio
 
+    async def fake_probe() -> HardwareProbe:
+        return HardwareProbe(
+            gpu=True,
+            gpu_name="Test GPU",
+            gpu_memory_gb=8.0,
+            gpu_backend="cuda",
+            cpu_cores=4,
+        )
+
+    monkeypatch.setattr("outfall.core.runners.manager.probe_async", fake_probe)
     applied: list[dict] = []
 
     class StubRouter:  # noqa: D401
@@ -602,7 +633,9 @@ def test_llamacpp_launch_patches_a_completion_host(tmp_path) -> None:  # noqa: A
                 "modelPath": gguf.name,
                 "nCtx": 4096,
                 "nGpuLayers": 0,
+                "gpuLayersExplicit": True,
                 "baseUrl": "http://127.0.0.1:8899/v1",
+                "apiKey": None,
             }
         }
     ]
@@ -954,24 +987,23 @@ async def test_probe_async_does_not_block_the_event_loop(monkeypatch) -> None:
     """
     import asyncio
     import contextlib
-    import time
+    import threading
 
     from outfall.core.runners import hardware
 
-    def slow_probe():
-        time.sleep(0.15)
+    loop_ran = threading.Event()
+
+    def guarded_probe():
+        # If the probe ran on the event loop, the ticker could not run while
+        # this blocks and the timeout expires with loop_ran unset.
+        loop_ran.wait(timeout=2.0)
         return hardware.HardwareProbe(cpu_cores=4)
 
-    monkeypatch.setattr(hardware, "probe", slow_probe)
+    monkeypatch.setattr(hardware, "probe", guarded_probe)
     monkeypatch.setattr(hardware, "_hw_cached", None)
 
-    ticks = 0
-
     async def ticker() -> None:
-        nonlocal ticks
-        while True:
-            ticks += 1
-            await asyncio.sleep(0.005)
+        loop_ran.set()
 
     task = asyncio.create_task(ticker())
     try:
@@ -981,4 +1013,403 @@ async def test_probe_async_does_not_block_the_event_loop(monkeypatch) -> None:
         with contextlib.suppress(asyncio.CancelledError):
             await task
     assert hw.cpu_cores == 4
-    assert ticks >= 10, "the loop should keep running while the probe is in a thread"
+    assert loop_ran.is_set(), "the probe blocked the loop instead of running in a thread"
+
+
+# ---------------------------------------------------------------------------
+# ADR-014: vendor/backend launch fields, acceleration plan, acquire wiring
+# ---------------------------------------------------------------------------
+
+
+def _launch_fixture(tmp_path, monkeypatch):  # noqa: ANN001, ANN202
+    """A manager wired to a fake probe + fake llama runner for launch tests."""
+    from outfall.core.runners import manager as manager_mod
+
+    patches: list[dict] = []
+
+    class _Router:
+        local: Any = None
+        config = SimpleNamespace(local=None, persist_local_selection=None)
+
+        async def apply_config(self, patch: dict) -> None:
+            patches.append(patch)
+            self.local = SimpleNamespace(
+                model_id=patch["local"]["modelPath"],
+                stats=lambda: SimpleNamespace(status="ready"),
+            )
+
+    router_obj = _Router()
+
+    class _FakeLlama:
+        binary = "/fake/llama-server"
+        models_dir = str(tmp_path / "models")
+        last_error = None
+
+        def __init__(self) -> None:
+            self.calls: list[dict] = []
+
+        def find_model(self, name: str) -> dict:
+            return {"id": name, "path": str(tmp_path / "models" / "m.gguf"), "sizeBytes": 4096}
+
+        def list_models(self) -> list[dict]:
+            return []
+
+        def running(self) -> bool:
+            return False
+
+        def server_url(self) -> str | None:
+            return None
+
+        @staticmethod
+        def free_port() -> int:
+            return 8899
+
+        async def start(self, path: str, **kwargs: Any) -> bool:
+            self.calls.append({"path": path, **kwargs})
+            return True
+
+        def tail_log(self, lines: int = 200) -> list[str]:
+            return ["load_tensors: offloaded 40/40 layers to GPU"]
+
+        async def aclose(self) -> None:
+            pass
+
+    (tmp_path / "models").mkdir(exist_ok=True)
+    (tmp_path / "models" / "m.gguf").write_bytes(b"GGUF")
+
+    async def fake_probe(*args: object, **kwargs: object) -> HardwareProbe:
+        return _launch_fixture.hw  # type: ignore[attr-defined]
+
+    manager = RunnerManager(router_obj)  # type: ignore[arg-type]
+    fake = _FakeLlama()
+    manager.llamacpp = fake  # type: ignore[assignment]
+    monkeypatch.setattr(manager_mod, "probe_async", fake_probe)
+    return manager, router_obj, fake, patches
+
+
+def test_manager_launch_reports_vendor_accelerators_and_rocm_plan(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    hw = HardwareProbe(
+        gpu=True,
+        gpu_name="Radeon RX 7900 XTX",
+        gpu_memory_gb=16.0,
+        gpu_free_memory_gb=14.0,
+        gpu_backend="rocm",
+        cpu_cores=8,
+        physical_cores=4,
+    )
+    hw.gpu_vendor = "amd"  # type: ignore[attr-defined]
+    hw.gpu_driver = "6.0.1"  # type: ignore[attr-defined]
+    hw.cuda_major = 0  # type: ignore[attr-defined]
+    hw.accelerators = ("vulkan", "rocm", "cpu")  # type: ignore[attr-defined]
+    manager, _router, fake, _patches = _launch_fixture(tmp_path, monkeypatch)
+    _launch_fixture.hw = hw  # type: ignore[attr-defined]
+
+    out = asyncio.run(manager.launch("m.gguf", "llama.cpp", n_ctx=4096, n_gpu_layers=-1))
+    assert out["ok"] is True
+    assert out["backend"] == "rocm"
+    assert out["gpuBackend"] == "rocm"
+    assert out["gpuVendor"] == "amd"
+    assert out["gpuDriver"] == "6.0.1"
+    assert out["cudaMajor"] == 0
+    assert out["accelerators"] == ["vulkan", "rocm", "cpu"]
+    # Unmeasured backend: conservative f16 KV + flash attention on (ADR-014).
+    assert out["kvCacheType"] == "f16"
+    assert out["flashAttention"] is True
+    assert fake.calls[0]["kv_cache_type"] == "f16"
+    assert fake.calls[0]["flash_attn"] is True
+    assert fake.calls[0]["cpu_threads"] == 4
+    asyncio.run(manager.aclose())
+
+
+def test_manager_launch_on_a_cpu_host_plans_backend_cpu(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    from outfall.core.runners import manager as manager_mod
+
+    hw = HardwareProbe(gpu=False, cpu_cores=4, physical_cores=2)
+    hw.gpu_vendor = None  # type: ignore[attr-defined]
+    hw.gpu_driver = None  # type: ignore[attr-defined]
+    hw.cuda_major = 0  # type: ignore[attr-defined]
+    hw.accelerators = ("cpu",)  # type: ignore[attr-defined]
+    manager, _router, fake, _patches = _launch_fixture(tmp_path, monkeypatch)
+    _launch_fixture.hw = hw  # type: ignore[attr-defined]
+    seen: list[dict[str, Any]] = []
+    real_plan = manager_mod.plan_llama_context
+
+    def spy(*args: Any, **kwargs: Any) -> Any:
+        seen.append(kwargs)
+        return real_plan(*args, **kwargs)
+
+    monkeypatch.setattr(manager_mod, "plan_llama_context", spy)
+    out = asyncio.run(manager.launch("m.gguf", "llama.cpp", n_ctx=4096, n_gpu_layers=0))
+    assert out["ok"] is True
+    assert seen[0]["backend"] == "cpu"
+    assert out["backend"] == "cpu"
+    assert out["kvCacheType"] is None
+    assert out["flashAttention"] is None
+    assert out["gpuVendor"] is None
+    assert out["cudaMajor"] == 0
+    assert out["accelerators"] == ["cpu"]
+    assert fake.calls[0]["kv_cache_type"] is None
+    assert fake.calls[0]["flash_attn"] is None
+    asyncio.run(manager.aclose())
+
+
+def test_snapshot_worker_exposes_vendor_accelerators_and_plan(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    from outfall.core.runners import manager as manager_mod
+
+    hw = HardwareProbe(gpu=True, gpu_name="RTX 5090", gpu_memory_gb=32.0, gpu_backend="cuda")
+    hw.gpu_vendor = "nvidia"  # type: ignore[attr-defined]
+    hw.gpu_driver = "580.10"  # type: ignore[attr-defined]
+    hw.cuda_major = 13  # type: ignore[attr-defined]
+    hw.accelerators = ("cuda", "vulkan", "cpu")  # type: ignore[attr-defined]
+
+    async def fake_probe(*args: object, **kwargs: object) -> HardwareProbe:
+        return hw
+
+    monkeypatch.setattr(manager_mod, "probe_async", fake_probe)
+    m = _manager_with(_StubLocal())
+
+    async def alive() -> bool:
+        return True
+
+    monkeypatch.setattr(m, "_worker_alive", alive)
+    m._last_launch = {
+        "kvCacheType": "q8_0",
+        "flashAttention": True,
+        "backend": "cuda",
+        "gpuBackend": "cuda",
+        "note": "context capped",
+        "deviceWarning": None,
+    }
+
+    async def run() -> dict:
+        try:
+            return await m.snapshot_async()
+        finally:
+            await m.aclose()
+
+    snap = asyncio.run(run())
+    worker = snap["worker"]
+    assert worker["gpuVendor"] == "nvidia"
+    assert worker["gpuDriver"] == "580.10"
+    assert worker["cudaMajor"] == 13
+    assert worker["accelerators"] == ["cuda", "vulkan", "cpu"]
+    assert worker["backend"] == "cuda"
+    assert worker["gpuBackend"] == "cuda"
+    assert worker["kvCacheType"] == "q8_0"
+    assert worker["flashAttention"] is True
+    assert worker["note"] == "context capped"
+
+
+def test_acquire_runtime_passes_vendor_and_cuda_major_to_detect_target(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    from outfall.core.runners import llama_release
+    from outfall.core.runners import manager as manager_mod
+
+    hw = HardwareProbe(
+        gpu=True, gpu_name="RTX 5090", gpu_backend="cuda", gpu_memory_gb=32.0
+    )
+    hw.gpu_vendor = "nvidia"  # type: ignore[attr-defined]
+    hw.gpu_driver = "580.10"  # type: ignore[attr-defined]
+    hw.cuda_major = 13  # type: ignore[attr-defined]
+    hw.accelerators = ("cuda", "vulkan", "cpu")  # type: ignore[attr-defined]
+
+    async def fake_probe(*args: object, **kwargs: object) -> HardwareProbe:
+        return hw
+
+    monkeypatch.setattr(manager_mod, "probe_async", fake_probe)
+    captured: list[dict[str, Any]] = []
+
+    class _FakeTarget:
+        def describe(self) -> str:
+            return "linux / x64 / gpu=RTX 5090 (cuda)"
+
+    def fake_detect_target(**kwargs: Any) -> _FakeTarget:
+        captured.append(kwargs)
+        return _FakeTarget()
+
+    class _FakeResult:
+        ok = True
+        binary = str(tmp_path / "llama-server")
+        source = "system"
+        reason = None
+
+        def to_dict(self) -> dict:
+            return {"ok": True, "binary": self.binary, "source": self.source}
+
+    async def fake_acquire(target: Any, **kwargs: Any) -> _FakeResult:
+        return _FakeResult()
+
+    monkeypatch.setattr(llama_release, "detect_target", fake_detect_target)
+    monkeypatch.setattr(llama_release, "acquire", fake_acquire)
+
+    m = RunnerManager(_RouterStub())  # type: ignore[arg-type]
+    try:
+        out = asyncio.run(m.acquire_runtime({"download": False}))
+    finally:
+        asyncio.run(m.aclose())
+    assert captured[0]["gpu_vendor"] == "nvidia"
+    assert captured[0]["cuda_major"] == 13
+    assert captured[0]["gpu_backend"] == "cuda"
+    assert captured[0]["gpu"] is True
+    assert out["gpuVendor"] == "nvidia"
+    assert out["gpuDriver"] == "580.10"
+    assert out["cudaMajor"] == 13
+    assert out["accelerators"] == ["cuda", "vulkan", "cpu"]
+
+
+def test_acquire_runtime_keeps_working_with_an_old_detect_target_signature(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Defensive: before LL-2 lands `detect_target` has no vendor/cuda kwargs."""
+    import asyncio
+
+    from outfall.core.runners import llama_release
+    from outfall.core.runners import manager as manager_mod
+
+    hw = HardwareProbe(gpu=True, gpu_name="RTX 5090", gpu_backend="cuda")
+    hw.gpu_vendor = "nvidia"  # type: ignore[attr-defined]
+    hw.cuda_major = 13  # type: ignore[attr-defined]
+    hw.accelerators = ("cuda", "vulkan", "cpu")  # type: ignore[attr-defined]
+
+    async def fake_probe(*args: object, **kwargs: object) -> HardwareProbe:
+        return hw
+
+    monkeypatch.setattr(manager_mod, "probe_async", fake_probe)
+    captured: list[dict[str, Any]] = []
+
+    class _FakeTarget:
+        def describe(self) -> str:
+            return "linux / x64 / gpu=RTX 5090 (cuda)"
+
+    def legacy_detect_target(
+        *, gpu: bool = False, gpu_name: str | None = None, gpu_backend: str | None = None
+    ) -> _FakeTarget:
+        captured.append({"gpu": gpu, "gpu_name": gpu_name, "gpu_backend": gpu_backend})
+        return _FakeTarget()
+
+    class _FakeResult:
+        ok = False
+        binary = None
+        source = None
+        reason = "no build"
+
+        def to_dict(self) -> dict:
+            return {"ok": False, "reason": self.reason}
+
+    async def fake_acquire(target: Any, **kwargs: Any) -> _FakeResult:
+        return _FakeResult()
+
+    monkeypatch.setattr(llama_release, "detect_target", legacy_detect_target)
+    monkeypatch.setattr(llama_release, "acquire", fake_acquire)
+
+    m = RunnerManager(_RouterStub())  # type: ignore[arg-type]
+    try:
+        out = asyncio.run(m.acquire_runtime({"download": False}))
+    finally:
+        asyncio.run(m.aclose())
+    assert captured == [{"gpu": True, "gpu_name": "RTX 5090", "gpu_backend": "cuda"}]
+    assert out["gpuVendor"] == "nvidia"
+    assert out["cudaMajor"] == 13
+
+
+def test_acquire_runtime_passes_compute_cap_to_detect_target(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    from outfall.core.runners import llama_release
+    from outfall.core.runners import manager as manager_mod
+
+    hw = HardwareProbe(
+        gpu=True,
+        gpu_name="Quadro M4000",
+        gpu_backend="cuda",
+        gpu_memory_gb=8.0,
+        compute_cap="5.2",
+    )
+    hw.gpu_vendor = "nvidia"  # type: ignore[attr-defined]
+    hw.gpu_driver = "582.99"  # type: ignore[attr-defined]
+    hw.cuda_major = 13  # type: ignore[attr-defined]
+    hw.accelerators = ("cuda", "vulkan", "cpu")  # type: ignore[attr-defined]
+
+    async def fake_probe(*args: object, **kwargs: object) -> HardwareProbe:
+        return hw
+
+    monkeypatch.setattr(manager_mod, "probe_async", fake_probe)
+    captured: list[dict[str, Any]] = []
+
+    class _FakeTarget:
+        compute_cap = "5.2"
+
+        def describe(self) -> str:
+            return "windows / x64 / gpu=Quadro M4000 (cuda) / vendor=nvidia / cuda=13 / cc=5.2"
+
+    def fake_detect_target(**kwargs: Any) -> _FakeTarget:
+        captured.append(kwargs)
+        return _FakeTarget()
+
+    class _FakeResult:
+        ok = False
+        binary = None
+        source = None
+        reason = "no build"
+
+        def to_dict(self) -> dict:
+            return {"ok": False, "reason": self.reason}
+
+    async def fake_acquire(target: Any, **kwargs: Any) -> _FakeResult:
+        return _FakeResult()
+
+    monkeypatch.setattr(llama_release, "detect_target", fake_detect_target)
+    monkeypatch.setattr(llama_release, "acquire", fake_acquire)
+
+    m = RunnerManager(_RouterStub())  # type: ignore[arg-type]
+    try:
+        out = asyncio.run(m.acquire_runtime({"download": False}))
+    finally:
+        asyncio.run(m.aclose())
+    assert captured[0]["compute_cap"] == "5.2"
+    assert captured[0]["cuda_major"] == 13
+    assert captured[0]["gpu_vendor"] == "nvidia"
+    assert "cc=5.2" in out["target"]
+
+
+def test_detect_target_kwargs_omits_compute_cap_for_a_legacy_signature(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from outfall.core.runners import llama_release
+    from outfall.core.runners import manager as manager_mod
+
+    hw = HardwareProbe(gpu=True, gpu_name="GPU", gpu_backend="cuda", compute_cap="5.2")
+    hw.gpu_vendor = "nvidia"  # type: ignore[attr-defined]
+    hw.cuda_major = 13  # type: ignore[attr-defined]
+
+    def legacy_detect_target(*, gpu: bool = False) -> object:
+        return object()
+
+    monkeypatch.setattr(llama_release, "detect_target", legacy_detect_target)
+    kwargs = manager_mod._detect_target_kwargs(hw)
+    assert kwargs == {"gpu": True, "gpu_name": "GPU", "gpu_backend": "cuda"}
+
+    def modern_detect_target(*, compute_cap: str | None = None) -> object:
+        return object()
+
+    monkeypatch.setattr(llama_release, "detect_target", modern_detect_target)
+    modern = manager_mod._detect_target_kwargs(hw)
+    assert modern["compute_cap"] == "5.2"
+    assert "gpu_vendor" not in modern

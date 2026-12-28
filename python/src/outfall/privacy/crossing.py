@@ -57,10 +57,14 @@ def tokens_for(chars: int) -> int:
 def cost_estimate(
     pricing: tuple[float, float] | None,
     input_tokens: int,
-    output_tokens: int,
+    output_tokens: int | None,
 ) -> float | None:
-    """Dollar estimate for one call, or None when pricing is not configured."""
-    if pricing is None:
+    """Dollar estimate for one call, or None when pricing is not configured.
+
+    Also None when the output bound is None (uncapped): no invented output
+    bound is priced into the ledger record.
+    """
+    if pricing is None or output_tokens is None:
         return None
     price_in, price_out = pricing
     return round(
@@ -98,7 +102,7 @@ class CrossingRecord:
     kept: float
     tokens_crossed: int
     tokens_full: int
-    max_output_tokens: int
+    max_output_tokens: int | None
     private: bool = False
     payload: list[dict[str, Any]] = field(default_factory=list)
     cost_crossed: float | None = None
@@ -127,7 +131,7 @@ class CrossingRecord:
         task_chars: int,
         crossed_chars: int,
         payload: list[dict[str, Any]],
-        max_output_tokens: int,
+        max_output_tokens: int | None,
         pricing: tuple[float, float] | None,
         private: bool = False,
         fallback_from: str | None = None,

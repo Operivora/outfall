@@ -9,7 +9,10 @@ import os
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any, Literal
+
+from outfall.core.secure_io import SECRET_FILE_MODE
 
 
 @dataclass
@@ -70,9 +73,26 @@ class RequestLog:
         entries = self._buf[:]
         self._buf.clear()
         try:
-            os.makedirs(os.path.dirname(os.path.expanduser(self._path)), exist_ok=True)
-            with open(os.path.expanduser(self._path), "a", encoding="utf-8") as f:
-                f.write("\n".join(entries) + "\n")
+            path = Path(os.path.expanduser(self._path))
+            parent = path.parent
+            # A bare filename (`outfall.config.json.requests.jsonl`) has parent
+            # `.` — makedirs("") used to raise, dropping the batch and leaving
+            # `/api/usage` at zero. Only create (and lock down) a missing dir;
+            # never chmod an existing shared parent such as `~/.outfall`.
+            if parent != Path(".") and not parent.exists():
+                parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                with contextlib.suppress(OSError):
+                    os.chmod(parent, 0o700)
+            # Owner-only append-only: the log carries model ids (possibly paths)
+            # and timing. os.open sets 0600 on create; chmod fixes a file an
+            # older world-readable build already made.
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, SECRET_FILE_MODE)
+            try:
+                with os.fdopen(fd, "a", encoding="utf-8") as f:
+                    f.write("\n".join(entries) + "\n")
+            finally:
+                with contextlib.suppress(OSError):
+                    os.chmod(path, SECRET_FILE_MODE)
         except Exception as err:
             print(f"[outfall] request log write failed: {err}")
 
@@ -158,7 +178,9 @@ def read_entries(path: str) -> list[dict]:
                 "tokensIn": e.get("tokensIn", e.get("tokens_in", 0)),
                 "tokensOut": e.get("tokensOut", e.get("tokens_out", 0)),
                 "cost": e.get("cost", 0),
+                "latencyMs": e.get("latencyMs", 0),
                 "ok": e.get("ok", True),
+                "error": e.get("error"),
                 "outcome": e.get("outcome"),
             }
         )

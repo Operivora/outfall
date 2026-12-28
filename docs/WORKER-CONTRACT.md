@@ -4,7 +4,8 @@ Status: **design**, 2026-10-19. Supersedes the prompt-first approach: v1 shipped
 long runtime prompt describing the worker's job; v2 moves that knowledge into the
 weights and leaves the runtime prompt carrying only facts the model cannot know.
 
-Read `WORKER-MODES.md` first (what the worker is for).
+Read `WORKER-MODES.md` first (what the worker is for) and `history/HANDOFF.md` §7h (the
+relay this contract has to serve).
 
 ---
 
@@ -18,7 +19,7 @@ prompt assembled at request time. Three costs:
 2. **It is a runtime surface.** Anything that can write to the prompt can argue
    with it; the prompt is also the thing that drifts every time it is edited.
 3. **Behaviour is only as stable as that text.** A single-token prompt edit once
-   made the worker answer `NO` to everything.
+   made the worker answer `NO` to everything (`history/HANDOFF.md` §4).
 
 The live harness test made the gap concrete. Given a real harness's tool
 definitions — dsh's six-tool surface, ~1450 tokens of prompt — phi4-mini
@@ -138,6 +139,27 @@ The worker's host is therefore a **completion engine**: it templates nothing and
 parses nothing. Hosts that do their own templating stay available for models that
 ship their own chat template (`local.provider: "ollama"` and `"openai"`), but the
 fine-tuned worker runs on `"completions"`.
+
+**Native tool adapter when the host offers one.** `CompletionHostProvider`
+reads `GET /props` from a llama.cpp host on the first tool turn. When the
+model's chat template reports both `supports_tools` and `supports_tool_calls`,
+that turn goes to `/v1/chat/completions` with the harness's own messages and
+tools unchanged, and llama.cpp's Jinja template + tool parser produce the
+structured call (the same shape OpenAI-compatible harnesses expect). If a
+template still returns a serialized call in `content`, the whole-reply parser
+above runs on that content; a fenced or bare JSON object/array for an offered
+tool is accepted. If the chat request fails, or the caller required a call
+and the native turn produced prose, the turn falls back to the completion
+protocol with the grammar. Phi-4-mini's template reports no tool support, so
+it keeps using the completion protocol exactly as before.
+
+Measured 2026-12-22 on llama.cpp b11724 with one `write` tool: Ministral-3-8B,
+Llama-3.2-3B, Gemma-4-E2B, Granite-4.0-1B and Granite-4.2-3B returned native
+`tool_calls`; Qwen2.5-Coder-1.5B serialized a fenced JSON call in `content`
+(parsed by the fallback); Phi-4-mini reported no tool support and stayed on
+the completion protocol. See the 2026-12-22 handoff evidence
+(`toolcall-fix/native-chat-model-probe.json` and
+`toolcall-fix/native-chat-model-probe2.json`).
 
 ### The format
 
@@ -330,7 +352,7 @@ way through the real stack — codespace completion host → gateway → OpenAI-
 harness-rendered tools and that the failure is the rendering's, not the relay's;
 the four dataset kinds with rendered bytes and a validator that round-trips them;
 the three-rate offline scorer, the completions/ollama-raw runners, and the stock
-baseline measured on 28 rendered rows.
+baseline measured on 28 rendered rows (history/HANDOFF.md §7k).
 
 **Planned:** the phi4-mini v2 training run (Kaggle/Colab `worker_kernel`), the GGUF
 export, and the release-bar measurement on the codespace llama.cpp runtime — the

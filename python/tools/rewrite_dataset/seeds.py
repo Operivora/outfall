@@ -4,7 +4,7 @@ A seed is a **task in the user's own words, with their machine context already
 in it** — not a cleaned-up version. That is the input side.
 
 The point of this dataset is *not* to teach a text-rewriting function. It is to
-shape **who the worker is**: a local-first agent that works on your machine with
+shape **who the worker is**: a local worker that works on your machine with
 your real files, and hands a stranger an abstracted task rather than your
 machine.
 

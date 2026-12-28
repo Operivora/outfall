@@ -352,7 +352,7 @@ class PrivacySanitizer:
             return await self._block(messages, remaining or all_hits, req, chars_in, len(tool_defs or []))
 
         audit = _make_audit(req, "redacted", all_hits, messages, out, tool_defs, out_tools)
-        await self._audit.record(audit)
+        await self._audit.record(audit, strict=True)
         return SanitizeResult(
             messages=out,
             outcome="redacted",
@@ -383,7 +383,7 @@ class PrivacySanitizer:
             chars_out=0,
             definitions=definitions,
         )
-        await self._audit.record(audit)
+        await self._audit.record(audit, strict=True)
         return SanitizeResult(messages=[], outcome="blocked", hits=hits, audit=audit)
 
 

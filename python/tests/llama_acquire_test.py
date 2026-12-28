@@ -278,18 +278,18 @@ def test_the_cuda_runtime_is_placed_beside_the_backend_not_in_a_sibling(tmp_path
     directory, not in the sibling `cudart-llama-…/` the archive creates. The T4
     needed an explicit LD_LIBRARY_PATH to cross that gap.
     """
-    tree = tmp_path / "llama-b11724"
+    tree = tmp_path / f"llama-{PINNED_BUILD}"
     tree.mkdir()
     (tree / "libggml-cuda.so").write_text("", encoding="utf-8")
     binary = tree / "llama-server"
     binary.write_text("", encoding="utf-8")
 
-    archive = tmp_path / "cudart-llama-b11724-x64.tar.gz"
+    archive = tmp_path / f"cudart-llama-{PINNED_BUILD}-x64.tar.gz"
     _blob_tarball(
         archive,
         {
-            "cudart-llama-b11724-x64/libcudart.so.12": b"\x7fELF",
-            "cudart-llama-b11724-x64/libcublas.so.12": b"\x7fELF",
+            f"cudart-llama-{PINNED_BUILD}-x64/libcudart.so.12": b"\x7fELF",
+            f"cudart-llama-{PINNED_BUILD}-x64/libcublas.so.12": b"\x7fELF",
         },
     )
 
@@ -303,7 +303,7 @@ def test_the_cuda_runtime_is_placed_beside_the_backend_not_in_a_sibling(tmp_path
 
 
 def test_a_companion_archive_with_no_runtime_is_reported(tmp_path) -> None:
-    tree = tmp_path / "llama-b11724"
+    tree = tmp_path / f"llama-{PINNED_BUILD}"
     tree.mkdir()
     binary = tree / "llama-server"
     binary.write_text("", encoding="utf-8")
@@ -504,7 +504,7 @@ async def test_a_cuda_build_that_cannot_see_its_device_gets_the_runtime_beside_i
     CUDA runtime archive is unpacked beside it. Acquisition must fetch that
     companion — not adopt a server that would answer on the CPU, silently.
     """
-    build = _tarball(tmp_path / "build.tar.gz", {"llama-b11724/llama-server": CUDA_SERVER_CONDITIONAL})
+    build = _tarball(tmp_path / "build.tar.gz", {f"llama-{PINNED_BUILD}/llama-server": CUDA_SERVER_CONDITIONAL})
     runtime = _cuda_runtime_tarball(tmp_path / "runtime.tar.gz")
     seen: list[str] = []
     root = tmp_path / "runtime"
@@ -519,12 +519,12 @@ async def test_a_cuda_build_that_cannot_see_its_device_gets_the_runtime_beside_i
     assert result.devices and "Tesla T4" in result.devices[0]
     assert any(CUDA_BUILD_ASSET in url for url in seen)
     assert any(CUDA_RUNTIME_ASSET in url for url in seen)
-    assert (root / "llama.cpp" / PINNED_BUILD / "llama-b11724" / "libcudart.so.12").is_file()
+    assert (root / "llama.cpp" / PINNED_BUILD / f"llama-{PINNED_BUILD}" / "libcudart.so.12").is_file()
 
 
 async def test_a_cuda_build_that_already_sees_a_gpu_does_not_fetch_the_runtime(tmp_path) -> None:
     """The companion is ~594 MB. A machine with CUDA installed must not pay for it."""
-    build = _tarball(tmp_path / "build.tar.gz", {"llama-b11724/llama-server": CUDA_SERVER_WORKING})
+    build = _tarball(tmp_path / "build.tar.gz", {f"llama-{PINNED_BUILD}/llama-server": CUDA_SERVER_WORKING})
     runtime = _cuda_runtime_tarball(tmp_path / "runtime.tar.gz")
     seen: list[str] = []
 
@@ -539,7 +539,7 @@ async def test_a_cuda_build_that_already_sees_a_gpu_does_not_fetch_the_runtime(t
 
 async def test_a_cuda_build_that_still_sees_no_device_after_the_runtime_is_refused(tmp_path) -> None:
     """The fix is not adopted on faith: the device question is asked again."""
-    build = _tarball(tmp_path / "build.tar.gz", {"llama-b11724/llama-server": CUDA_SERVER_NEVER})
+    build = _tarball(tmp_path / "build.tar.gz", {f"llama-{PINNED_BUILD}/llama-server": CUDA_SERVER_NEVER})
     runtime = _cuda_runtime_tarball(tmp_path / "runtime.tar.gz")
     seen: list[str] = []
 
@@ -562,11 +562,11 @@ async def test_a_cached_cuda_tree_that_cannot_see_its_device_is_repaired(tmp_pat
     CPU across retries; it must fall through and fetch the companion.
     """
     root = tmp_path / "runtime"
-    tree = root / "llama.cpp" / PINNED_BUILD / "llama-b11724"
+    tree = root / "llama.cpp" / PINNED_BUILD / f"llama-{PINNED_BUILD}"
     _exe(tree / "llama-server", CUDA_SERVER_CONDITIONAL)
     (tree / "libggml-cuda.so").write_text("", encoding="utf-8")
 
-    build = _tarball(tmp_path / "build.tar.gz", {"llama-b11724/llama-server": CUDA_SERVER_CONDITIONAL})
+    build = _tarball(tmp_path / "build.tar.gz", {f"llama-{PINNED_BUILD}/llama-server": CUDA_SERVER_CONDITIONAL})
     runtime = _cuda_runtime_tarball(tmp_path / "runtime.tar.gz")
     seen: list[str] = []
 
@@ -581,7 +581,7 @@ async def test_a_cached_cuda_tree_that_cannot_see_its_device_is_repaired(tmp_pat
 
 async def test_a_cached_cuda_tree_that_sees_its_device_is_reused_without_the_network(tmp_path) -> None:
     root = tmp_path / "runtime"
-    tree = root / "llama.cpp" / PINNED_BUILD / "llama-b11724"
+    tree = root / "llama.cpp" / PINNED_BUILD / f"llama-{PINNED_BUILD}"
     _exe(tree / "llama-server", CUDA_SERVER_WORKING)
     (tree / "libggml-cuda.so").write_text("", encoding="utf-8")
 

@@ -88,11 +88,20 @@ class KnowledgeStore:
         return os.path.join(self._dir, f"{signature}.json")
 
     def _read(self, signature: str) -> dict | None:
+        """Read one note; only a real guide note counts, never Box files."""
+        if not signature or "/" in signature or "\\" in signature or signature in (".", ".."):
+            return None
         try:
             raw = json.loads(Path(self._note_path(signature)).read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             return None
-        return raw if isinstance(raw, dict) else None
+        if not isinstance(raw, dict):
+            return None
+        if raw.get("signature") != signature:
+            return None
+        if not isinstance(raw.get("goal"), str) or not isinstance(raw.get("instruction"), str):
+            return None
+        return raw
 
     def _list_notes(self) -> list[dict]:
         try:
@@ -132,7 +141,7 @@ class KnowledgeStore:
         if not note:
             return
         now = datetime.now(UTC).isoformat().replace("+00:00", "Z")
-        note["uses"] = note.get("uses", 0) + 1
+        note["uses"] = int(note.get("uses", 0) or 0) + 1
         note["last_used"] = now
         with suppress(OSError):
             write_private(self._note_path(signature), json.dumps(note, indent=2) + "\n")
@@ -142,10 +151,11 @@ class KnowledgeStore:
         plain signature hit (takes precedence regardless of score).
         `touch=False` reads without bumping the usage counters (prompt
         injection); served recalls (touch=True) bump last_used/uses."""
-        exact = self._read(signature_for(goal, tools))
+        sig = signature_for(goal, tools)
+        exact = self._read(sig)
         if exact and not self._is_stale(exact, self._staleness_days):
             if touch:
-                self._touch(exact["signature"])
+                self._touch(sig)
             return [exact]
 
         want = _content_tokens(goal)
@@ -158,7 +168,7 @@ class KnowledgeStore:
             if self._is_stale(note, self._staleness_days):
                 continue
             note_tools = set(note.get("tools") or [])
-            score = _jaccard(want, _content_tokens(note.get("goal", "")))
+            score = _jaccard(want, _content_tokens(str(note.get("goal", ""))))
             if want_tools and note_tools:
                 score = score * 0.7 + _jaccard(want_tools, note_tools) * 0.3
             elif want_tools or note_tools:
@@ -200,10 +210,13 @@ class KnowledgeStore:
         notes = self._list_notes()
         if len(notes) <= self._max_notes:
             return
-        notes.sort(key=lambda n: n.get("last_used") or n.get("ts") or "")
+        notes.sort(key=lambda n: str(n.get("last_used") or n.get("ts") or ""))
         for old in notes[: len(notes) - self._max_notes]:
+            signature = old.get("signature")
+            if not isinstance(signature, str) or not signature:
+                continue
             with suppress(OSError):
-                Path(self._note_path(old["signature"])).unlink(missing_ok=True)
+                Path(self._note_path(signature)).unlink(missing_ok=True)
 
 
 __all__ = ["KnowledgeNote", "KnowledgeStore", "signature_for"]

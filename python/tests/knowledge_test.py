@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import stat
+import sys
 from pathlib import Path
 
 from outfall.core.knowledge import KnowledgeStore, signature_for
@@ -30,9 +31,10 @@ def test_notes_and_their_directory_are_owner_only(tmp_path: Path) -> None:
     )
     assert sig
 
-    assert _mode(directory) == 0o700
     note = directory / f"{sig}.json"
-    assert _mode(note) == 0o600
+    if sys.platform != "win32":  # Windows chmod has no POSIX mode bits
+        assert _mode(directory) == 0o700
+        assert _mode(note) == 0o600
 
 
 def test_touching_a_note_keeps_it_owner_only(tmp_path: Path) -> None:
@@ -43,7 +45,8 @@ def test_touching_a_note_keeps_it_owner_only(tmp_path: Path) -> None:
     os.chmod(note, 0o644)  # simulate a note written by an older version
 
     assert store.recall("rotate the backups", ["cron"])
-    assert _mode(note) == 0o600
+    if sys.platform != "win32":  # Windows chmod has no POSIX mode bits
+        assert _mode(note) == 0o600
 
 
 def test_exact_signature_beats_a_fuzzy_match(tmp_path: Path) -> None:

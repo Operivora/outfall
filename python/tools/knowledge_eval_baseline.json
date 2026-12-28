@@ -1,0 +1,70 @@
+{
+  "corpus": {
+    "briefs": 5,
+    "corrections": 5,
+    "episodes": 0,
+    "escalationCases": 10,
+    "facts": 5,
+    "procedures": 5,
+    "queries": 5
+  },
+  "domains": [
+    "research",
+    "ops",
+    "support",
+    "finance",
+    "writing"
+  ],
+  "hermetic": true,
+  "lane": "knowledge-general-v1",
+  "metrics": {
+    "brief_quality": {
+      "denominator": 5,
+      "display": "80.0%",
+      "n": "4/5",
+      "numerator": 4,
+      "value": 0.8
+    },
+    "correction_rate": {
+      "denominator": 5,
+      "display": "100.0%",
+      "n": "5/5",
+      "numerator": 5,
+      "value": 1.0
+    },
+    "escalation_precision": {
+      "denominator": 6,
+      "display": "83.3%",
+      "n": "5/6",
+      "numerator": 5,
+      "value": 0.8333333333333334
+    },
+    "fact_precision": {
+      "denominator": 25,
+      "display": "20.0%",
+      "n": "5/25",
+      "numerator": 5,
+      "value": 0.2
+    },
+    "fact_recall": {
+      "denominator": 5,
+      "display": "100.0%",
+      "n": "5/5",
+      "numerator": 5,
+      "value": 1.0
+    },
+    "procedure_reuse": {
+      "denominator": 5,
+      "display": "100.0%",
+      "n": "5/5",
+      "numerator": 5,
+      "value": 1.0
+    }
+  },
+  "modelCalls": 0,
+  "notes": [
+    "synthetic hermetic corpus; no model, provider or network call",
+    "each metric carries its numerator/denominator; no savings claim is made",
+    "reproduce with: uv run python tools/knowledge_eval.py"
+  ]
+}

@@ -23,7 +23,10 @@ Commands:
   crossings           Read the crossing ledger (--limit, --task, --payload, --json)
   config [--json]     Show the merged config (secrets redacted) and validate
   usage [--path P]    Usage analytics from the request log (per-provider + trend)
-  connect pi          Add the router to pi's models.json (url, key, compat)
+  connect --list      Print base URLs, model ids and env snippets for any harness
+  connect pi          Add the router to pi's models.json (url, key, compat; optional)
+  knowledge <verb>    Knowledge Box: list/search/show/add/import/export/promote/
+                      reject/forget/diff/rollback
   (no command)        Find a worker, start the gateway, print how to use it
   up                  Same as running `outfall` with no command
   serve [--port N]    Run the OpenAI/Anthropic gateway + dashboard
@@ -122,6 +125,10 @@ async def _run(cmd: str, args: list[str], config: str | None) -> None:
         from . import train as train_cmd
 
         await train_cmd.main(args, config)
+    elif cmd == "knowledge":
+        from . import knowledge as knowledge_cmd
+
+        await knowledge_cmd.main(args, config)
     elif cmd == "kill":
         from . import kill
 
@@ -176,8 +183,11 @@ def main(argv: list[str] | None = None) -> None:
 
             print(CONNECT_USAGE)
             return
-        print(HELP)
-        return
+        if cmd == "knowledge":
+            from .knowledge import USAGE as KNOWLEDGE_USAGE
+
+            print(KNOWLEDGE_USAGE)
+            return
         print(HELP)
         return
     try:

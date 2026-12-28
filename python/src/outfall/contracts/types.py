@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 # ---------------------------------------------------------------------------
 # Delegation contract
@@ -116,12 +116,28 @@ class ProviderConfig(BaseModel):
     #: Opt-in pass-through for a thinking model served over an OpenAI-compatible
     #: endpoint (Ollama maps "none" to think=false). Unset sends nothing.
     reasoning_effort: str | None = Field(default=None, alias="reasoningEffort")
-    #: Sampling temperature for this provider. Unset keeps the router's 0.1
-    #: default; a host that accepts only one value (SubQ requires 1) is set here
-    #: rather than special-cased in code.
+    #: Pinned sampling temperature for this provider (a fixed constraint).
+    #: When set it always wins over any caller-supplied temperature — some
+    #: hosts accept only one value (SubQ Savant requires 1.0). Unset uses the
+    #: caller value, else the provider default (OpenAI-compatible 0.1; Anthropic
+    #: omits the field).
     temperature: float | None = Field(default=None)
+    #: Optional provider/model maximum output-token limit. Overrides the
+    #: conservative built-in model map when clamping configured budget caps or
+    #: a required Anthropic default. Does not invent a request cap for
+    #: OpenAI-compatible providers when uncapped (the field stays omitted).
+    max_output_tokens: int | None = Field(default=None, alias="maxOutputTokens")
 
     model_config = {"populate_by_name": True, "extra": "ignore", "validate_assignment": True}
+
+    @field_validator("max_output_tokens", mode="before")
+    @classmethod
+    def _validate_max_output_tokens(cls, value: object) -> object:
+        if value is None:
+            return None
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise ValueError("maxOutputTokens must be an integer >= 1")
+        return value
 
 
 class FallbackRef(BaseModel):
@@ -145,18 +161,19 @@ class DelegationTarget(BaseModel):
 class DelegationDefaults(BaseModel):
     """Bounds applied to a delegated call.
 
-    `max_cost` is enforced by conversion, not estimation: when the target
+    `max_cost` is optional and opt-in (no default budget). When a target
     provider has pricing configured, the dollar bound becomes a hard output
     token cap (`core/policy.py`), and a target whose input alone already
     spends the budget is skipped before anything leaves. The cap passed to
     the provider is the minimum of that conversion and the caller's own
-    `max_tokens`. Without pricing in config the plain token ceiling applies
-    and `max_cost` has nothing to convert — configure `pricing` per provider
-    to make the dollar bound bite, and watch `budget_skip` events for what it
-    turns away.
+    `max_tokens`. Without `maxCost` (or without pricing in config) the call is
+    uncapped: no `max_tokens` is sent for OpenAI-compatible providers and the
+    ledger records `maxOutputTokens: null`. Configure `pricing` per provider
+    to make `maxCost` bite, and watch `budget_skip` events for what it turns
+    away.
     """
 
-    max_cost: float = Field(alias="maxCost")
+    max_cost: float | None = Field(default=None, alias="maxCost")
     max_iterations: int = Field(alias="maxIterations")
     timeout_sec: int = Field(alias="timeoutSec")
 
@@ -194,6 +211,12 @@ class LocalModelConfig(BaseModel):
     model_path: str = Field(alias="modelPath")
     n_ctx: int = Field(alias="nCtx")
     n_gpu_layers: int = Field(default=-1, alias="nGpuLayers")
+    #: Explicit CPU marker (ADR-012 E). `nGpuLayers: 0` means CPU-only; this
+    #: flag distinguishes a deliberate user/UI choice from a legacy persisted 0
+    #: that a GPU host should upgrade to auto (-1) with a recorded note. Set
+    #: true when choosing 0 explicitly; default false keeps old configs
+    #: upgradeable.
+    gpu_layers_explicit: bool = Field(default=False, alias="gpuLayersExplicit")
     base_url: str | None = Field(default=None, alias="baseUrl")
     api_key: str | None = Field(default=None, alias="apiKey")
     #: Constrain a tools turn with a GBNF grammar so a malformed call cannot be
@@ -342,7 +365,10 @@ class ResponseStyleConfig(BaseModel):
 
 class RequestLogConfig(BaseModel):
     path: str | None = None
-    enabled: bool = False
+    # Matches `core/config.py` `_defaults()` and `DecisionLogConfig`: an
+    # install that never records usage reports zero on `/api/usage` and the
+    # dashboard KPIs. An explicit `false` still turns it off.
+    enabled: bool = True
 
     model_config = {"populate_by_name": True, "extra": "ignore", "validate_assignment": True}
 
@@ -369,10 +395,12 @@ class DecisionLogConfig(BaseModel):
 class TeacherConfig(BaseModel):
     targets: list[DelegationTarget] = Field(default_factory=list)
     max_asks_per_task: int = Field(default=2, alias="maxAsksPerTask")
-    #: Output budget for one instruction. Too small and a verbose or reasoning
-    #: model spends it all and returns nothing — measured on a free model that
-    #: burned 800 tokens and answered with an empty string.
-    max_output_tokens: int = Field(default=800, alias="maxOutputTokens")
+    #: Optional per-instruction output cap. None (the default) means uncapped:
+    #: the provider/model default applies and the ledger records
+    #: `maxOutputTokens: null`. A configured positive integer is an explicit
+    #: cap, honored as sent with no reasoning retry beyond it. An uncapped
+    #: empty answer gets one bounded retry at policy.REASONING_RETRY_CEILING.
+    max_output_tokens: int | None = Field(default=None, alias="maxOutputTokens")
     #: When to borrow instruction automatically rather than only on request.
     #: `off` is the default: auto-ask is an outbound call, so it is opt-in.
     #: `on-tool-error` asks once when a relay turn arrives after a failed tool.
@@ -380,12 +408,33 @@ class TeacherConfig(BaseModel):
 
     model_config = {"populate_by_name": True, "extra": "ignore", "validate_assignment": True}
 
+    @field_validator("max_output_tokens", mode="before")
+    @classmethod
+    def _validate_max_output_tokens(cls, value: object) -> object:
+        if value is None:
+            return None
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise ValueError("maxOutputTokens must be an integer >= 1")
+        return value
+
 
 class KnowledgeConfig(BaseModel):
+    """Knowledge Box settings (contract §10.9).
+
+    The old `topK`/`maxNotes`/`stalenessDays` belong to the local guide recall
+    cache (`core/knowledge.py`); the new fields govern the Knowledge Box
+    (`core/knowledge_box.py`). Every default is local and opens no socket.
+    """
+
+    enabled: bool = True
     dir: str = "~/.outfall/knowledge"
     top_k: int = Field(default=3, alias="topK")
     max_notes: int = Field(default=500, alias="maxNotes")
     staleness_days: int = Field(default=30, alias="stalenessDays")
+    share: float = Field(default=0.10, ge=0.0, le=0.20)
+    max_entries: int = Field(default=8, alias="maxEntries", ge=1)
+    auto_promote: bool = Field(default=False, alias="autoPromote")
+    capture: bool = True
 
     model_config = {"populate_by_name": True, "extra": "ignore", "validate_assignment": True}
 
@@ -472,6 +521,14 @@ EventType = Literal[
     # tool results head/tailed, schemas shortened or narrowed. The event carries
     # counts and the budget, never conversation text.
     "context_compacted",
+    # Knowledge Box lifecycle (contract §10.6): entryId, layer and counts only
+    # — never entry text.
+    "knowledge_captured",
+    "knowledge_promoted",
+    "knowledge_rejected",
+    "knowledge_forgotten",
+    "knowledge_rolled_back",
+    "knowledge_retrieved",
 ]
 
 
